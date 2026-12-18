@@ -3,6 +3,13 @@ __pycache__/
 *.pyc
 *.pyo
 
+# Local desktop controller settings and run logs
+/desktop_settings.json
+/desktop_settings.tmp
+/AutuGC.lnk
+/logs/desktop-*.log
+/.autoplay-*.lock
+
 # Per-instance Hero upgrade state
 /.hero-upgrade-*.json
 /.hero-upgrade-*.lock

@@ -35,6 +35,7 @@ from emulator import (
     resolve_target,
 )
 from hero_upgrade import HOME_READING_SECONDS, MINIMUM_GEMS, HeroUpgrade, HeroVision
+from ldplayer_recovery import check_ad_timeout, is_ldplayer_failure, restart_ldplayer
 from tower_upgrade import (
     Action,
     DEFAULT_HERO_SLOT,
@@ -58,6 +59,7 @@ TEMPLATES = {
     "wave": ((615, 40, 707, 68), 13),
     "wave_late": ((615, 40, 707, 68), 0),
     "speed": ((25, 634, 96, 680), 17),
+    "speed_3x": ((25, 634, 96, 680), 17),
     "gold_coin": ((253, 617, 322, 681), 14),
     "gold_get": ((565, 620, 688, 655), 14),
     "gold_get_centered": ((562, 625, 690, 678), 17),
@@ -121,6 +123,7 @@ HERO_SKILLS = tuple(
 SKILLS = ARCHER_SKILLS + HERO_SKILLS
 HERO_SKILL_SLOTS = tuple(f"hero-{i}" for i in range(1, len(HERO_SKILLS) + 1))
 SKILL_SLOTS = tuple(f"archer-{i}" for i in range(1, len(ARCHER_SKILLS) + 1)) + HERO_SKILL_SLOTS
+CONFIGURABLE_SKILL_SLOTS = ("smith", *SKILL_SLOTS)
 GAME_SCREENS = {"home", "gold", "replay_menu", "battle", "skip"}
 HERO_MENUS = {"hero_detail", "hero_list"}
 RETURN_SCREENS = GAME_SCREENS | HERO_MENUS | {"victory", "defeat", "tower", "castles", "captcha"}
@@ -144,9 +147,8 @@ SKIP_GEM_THRESHOLD = 30
 SKILL_CAST_INTERVAL = 0.15
 ADB_FRAME_INTERVAL = 0.18
 LDPLAYER_CAPTURE_INTERVAL = 0.30
-CAPTCHA_MAX_ATTEMPTS = 3
 CAPTCHA_RETRY_DELAY = 3.0
-# After a no-evidence round taps the top cup, wait this long before retrying.
+# After a no-selection round taps the top cup, wait this long before retrying.
 CAPTCHA_FALLBACK_WAIT = 10.0
 # Allow post-wave guild/ranking notices to clear before opening a Hero slot.
 WAVE_HERO_HOME_WAIT = 4.0
@@ -515,7 +517,12 @@ class Vision:
             left, top, right, bottom = box
             box = (left, top + offset_y, right, bottom + offset_y)
         template = self.templates[name]
-        difference = np.abs(region(rgb, box) - template)
+        observed = region(rgb, box)
+        if name == "speed":
+            # 2x and 3x use different arrow icons in the same button position.
+            return any(np.mean(np.abs(observed - self.templates[key])) < tolerance
+                       for key in ("speed", "speed_3x"))
+        difference = np.abs(observed - template)
         if name != "wave":
             return np.mean(difference) < tolerance
         if np.mean(difference[self.wave_text]) < tolerance:
@@ -775,6 +782,8 @@ class Player:
         humanize=False,
         rng=None,
         boss_skill=None,
+        boss_skills=(),
+        disabled_skills=(),
         boss_altar_skill=False,
         hero_upgrade=None,
     ):
@@ -820,11 +829,20 @@ class Player:
         self.skills_used = {}
         self.last_skill = float("-inf")
         self.last_mimic = float("-inf")
-        self.skill_order = tuple(index for index in range(len(SKILLS)) if index != boss_skill)
-        self.boss_skill_order = self.skill_order
+        # Keep slot IDs stable while casting all ready Heroes before Town Archers.
+        skill_order = (*range(len(ARCHER_SKILLS), len(SKILLS)), *range(len(ARCHER_SKILLS)))
+        self.disabled_skills = frozenset(disabled_skills)
+        reserved = set(boss_skills)
         if boss_skill is not None:
-            position = min(boss_skill, len(ARCHER_SKILLS))
-            self.boss_skill_order = (*self.skill_order[:position], boss_skill, *self.skill_order[position:])
+            reserved.add(boss_skill)
+        self.boss_skills = frozenset(reserved)
+        available = tuple(index for index in skill_order if index not in self.disabled_skills)
+        self.skill_order = tuple(index for index in available if index not in reserved)
+        # Reserved Heroes go first at Boss; Town Archers still follow the Heroes.
+        reserved_heroes = tuple(index for index in available
+                                if index >= len(ARCHER_SKILLS) and index in reserved)
+        self.boss_skill_order = reserved_heroes + tuple(index for index in available
+                                                       if index not in reserved_heroes)
         self.boss_altar_skill = bool(boss_altar_skill)
         self.boss_altar_used = False
         self.mimic_taps = 0
@@ -1074,10 +1092,8 @@ class Player:
             )
         if self.acted:
             return None
-        # The offer's own countdown is short: a verified requested tier should
-        # be tapped on the first frame, not after the ordinary menu delay.
-        urgent_skip = name == "skip" and self.skip_waves and self.mode == "wave"
-        if age < self.menu_delay and not urgent_skip:
+        # Both selecting and closing a verified Skip offer can act immediately.
+        if age < self.menu_delay and name != "skip":
             return None
         if name == "skip":
             if self.skip_waves and self.mode == "wave":
@@ -1166,7 +1182,9 @@ class Player:
             self.boss_altar_used = True
             self.last_skill = time
             return SkillAction("cast altar skill", ALTAR_SKILL_POINT, slot="altar")
-        if smith_ready and hp_low and "smith" not in self.skills_used:
+        if (smith_ready and hp_low and "smith" not in self.skills_used
+                and "smith" not in self.disabled_skills
+                and ("smith" not in self.boss_skills or boss_visible)):
             self.skills_used["smith"] = 0
             self.last_skill = time
             label, x, _, y = SMITH_SKILL
@@ -1401,11 +1419,39 @@ def play(args, target, report, journal):
     stream_enabled = getattr(args, "battle_stream", None)
     if stream_enabled is None:
         stream_enabled = target is not None and target.emulator == "bluestacks"
-    with (closing(SkillTapShell()) as skill_taps,
-          closing(BattleCapture(enabled=stream_enabled)) as battle_capture,
-          ThreadPoolExecutor(max_workers=1) as focus_worker,
-          ThreadPoolExecutor(max_workers=1) as cast_worker):
-        _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, battle_capture)
+    live_start = None if args.video else monotonic()
+    deadline = live_start + args.seconds if live_start is not None and args.seconds else None
+    recover_ldplayer = bool(args.tap and not args.video and target.emulator == "ldplayer")
+
+    def recovery_report(message):
+        report(monotonic() - live_start, message)
+
+    while deadline is None or monotonic() < deadline:
+        try:
+            # Drain pending casts/window checks and close old capture/shell processes
+            # before restarting Android. The next pass rebuilds state from the journal.
+            with (closing(SkillTapShell()) as skill_taps,
+                  closing(BattleCapture(enabled=stream_enabled)) as battle_capture,
+                  ThreadPoolExecutor(max_workers=1) as focus_worker,
+                  ThreadPoolExecutor(max_workers=1) as cast_worker):
+                _play(args, target, report, journal, skill_taps, focus_worker, cast_worker,
+                      battle_capture, live_start=live_start)
+            return
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            if not recover_ldplayer or not is_ldplayer_failure(target, exc):
+                raise
+            recovery_report(f"LDPlayer recovery: {exc}")
+
+        while deadline is None or monotonic() < deadline:
+            try:
+                if not restart_ldplayer(target, recovery_report, deadline=deadline):
+                    return
+                break
+            except FileNotFoundError:
+                raise
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                recovery_report(f"LDPlayer recovery failed: {exc}; retrying in 5s")
+                sleep(5 if deadline is None else min(5, max(0, deadline - monotonic())))
 
 
 def _send_cast(skill_taps, target, point, activity, last_sent_at):
@@ -1423,7 +1469,8 @@ def _send_cast(skill_taps, target, point, activity, last_sent_at):
     return sent_at, monotonic(), confirmed
 
 
-def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, battle_capture):
+def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, battle_capture,
+          *, live_start=None):
     skip_tier = _resolve_skip_tier(args.mode, args.skip)
     is_wave_mode = args.mode in {"wave", "skip", "skip10", "skip20", "skip30"}
     mode_label = (f"skip{skip_tier}" if skip_tier != SKIP_GEM_THRESHOLD else "skip") if (is_wave_mode and skip_tier) else args.mode
@@ -1461,6 +1508,10 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
     auto_captcha = bool(args.tap and args.auto_captcha)
     boss_slot = getattr(args, "boss_skill", None)
     boss_skill = SKILL_SLOTS.index(boss_slot) if boss_slot is not None else None
+    boss_skills = {slot if slot == "smith" else SKILL_SLOTS.index(slot)
+                   for slot in (getattr(args, "boss_skills", None) or ())}
+    disabled_skills = {slot if slot == "smith" else SKILL_SLOTS.index(slot)
+                       for slot in (getattr(args, "disabled_skills", None) or ())}
     boss_altar_skill = bool(getattr(args, "boss_altar_skill", False))
     player = Player(
         args.mode,
@@ -1471,17 +1522,18 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
         skip_waves=skip_tier,
         humanize=use_humanize,
         boss_skill=boss_skill,
+        boss_skills=boss_skills,
+        disabled_skills=disabled_skills,
         boss_altar_skill=boss_altar_skill,
         hero_upgrade=hero_upgrade,
     )
     vision = Vision(
         True,
         skip_tier=skip_tier if is_wave_mode else 0,
-        track_boss=boss_skill is not None or boss_altar_skill,
+        track_boss=boss_skill is not None or bool(boss_skills - disabled_skills) or boss_altar_skill,
         hero_point=hero_point,
     )
     prefix = "TAP" if args.tap else "PREVIEW"
-    live_start = None
     if args.video:
         frames = ((time, image, None) for time, image in replay_frames(args.video))
         print(f"{prefix} mode={mode_label} source={args.video}", flush=True)
@@ -1492,9 +1544,10 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
             conf=target.conf,
             instance_key=target.instance if target.emulator == "bluestacks" else None,
             allow_port_refresh=(target.emulator == "bluestacks" and not args.serial),
+            ldconsole=target.ldconsole,
         )
         target = replace(target, serial=connected_serial)
-        live_start = monotonic()
+        live_start = monotonic() if live_start is None else live_start
         frames = adb_frames(
             target.adb, target.serial, args.seconds,
             fast_battle=lambda: args.tap and player.screen == "battle" and player.ad is None and not player.paused,
@@ -1515,7 +1568,6 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
     captcha_attempts = 0
     last_captcha_attempt = float("-inf")
     captcha_retry_delay = CAPTCHA_RETRY_DELAY
-    captcha_manual_notified = False
     last_cast_sent_at = None
     pending_cast = None
     verifying_stream_exit = False
@@ -1568,6 +1620,8 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
                 focus.cancel()
             battle_capture.close()
             player.invalidate_frame(time)
+            if args.tap and not args.video and target.emulator == "ldplayer":
+                check_ad_timeout(player, monotonic() - live_start)
             continue
         activity = None
         if args.video:
@@ -1619,31 +1673,27 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
         was_paused = player.paused
         previous_last_skill = player.last_skill
         action = player.feed(time, screen, ignore_skill=ignore_skill)
+        if args.tap and not args.video and target.emulator == "ldplayer":
+            check_ad_timeout(player, monotonic() - live_start)
         if not player.paused:
             captcha_attempts = 0
             captcha_retry_delay = CAPTCHA_RETRY_DELAY
-            captcha_manual_notified = False
         elif auto_captcha and screen.name == "captcha":
             waited = monotonic() - last_captcha_attempt >= captcha_retry_delay
-            if captcha_attempts >= CAPTCHA_MAX_ATTEMPTS:
-                # Still on the CAPTCHA after the last attempt (and its wait): stop
-                # trying and leave it to the player.
-                if waited and not captcha_manual_notified:
-                    report(time, f"CAPTCHA: still present after {CAPTCHA_MAX_ATTEMPTS} attempts; "
-                                 "stopped, waiting for manual solution")
-                    captcha_manual_notified = True
-            elif not was_paused or (waited and vision.captcha_start_visible(original)):
+            if not was_paused or (waited and vision.captcha_start_visible(original)):
                 captcha_attempts += 1
                 attempt_started = monotonic()
                 last_captcha_attempt = attempt_started
                 limit = min(25, args.seconds - time) if args.seconds else 25
-                label = f"{captcha_attempts}/{CAPTCHA_MAX_ATTEMPTS}"
+                label = str(captcha_attempts)
                 try:
                     selected = limit > 0 and watch_target(
                         target, limit, True,
                         start_screen=vision.captcha_start_visible,
                     )
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                    if target.emulator == "ldplayer" and is_ldplayer_failure(target, exc):
+                        raise
                     report(time + monotonic() - attempt_started, f"CAPTCHA attempt {label} stopped: {exc}")
                     selected = False
                 last_captcha_attempt = monotonic()
@@ -1657,9 +1707,6 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
                     report(elapsed, "CAPTCHA: selection sent; waiting for the game to resume")
                 else:
                     captcha_retry_delay = CAPTCHA_RETRY_DELAY
-                    if captcha_attempts >= CAPTCHA_MAX_ATTEMPTS:
-                        report(elapsed, "CAPTCHA: waiting for manual solution")
-                        captcha_manual_notified = True
         if action:
             if isinstance(action, SkillAction):
                 hero_cast = isinstance(action.slot, int) and action.slot >= len(ARCHER_SKILLS)
@@ -1689,6 +1736,8 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
                                 fresh = viewport(check) if check.size == original.size else None
                                 latest = vision.classify(fresh) if fresh is not None else None
                         except (OSError, subprocess.TimeoutExpired) as exc:
+                            if target.emulator == "ldplayer" and is_ldplayer_failure(target, exc):
+                                raise
                             if not hero_purchase:
                                 raise
                             report(time, f"Hero upgrade recheck failed; waiting for a new frame. {exc}")
@@ -1717,7 +1766,8 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
                             viewport_size=VIEWPORT,
                             raw_point=action.raw_point,
                             jitter=action_jitter(action),
-                            duration_range=(35, 60) if action.name.startswith("select Wave Skip ") else None,
+                            duration_range=(35, 60) if (action.name == "close Wave Skip"
+                                                      or action.name.startswith("select Wave Skip ")) else None,
                             rng=_PLAY_RNG,
                         )
                     else:
@@ -1729,6 +1779,8 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
                         try:
                             adb_run(target.adb, target.serial, "shell", "input", "tap", str(x), str(y))
                         except (OSError, subprocess.SubprocessError) as exc:
+                            if target.emulator == "ldplayer" and is_ldplayer_failure(target, exc):
+                                raise
                             if not hero_purchase:
                                 raise
                             report(time, f"Hero upgrade tap unconfirmed; checking level and white gems. {exc}")
@@ -1743,6 +1795,9 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
 
 
 def _device_lock_key(target) -> str:
+    if target.emulator == "ldplayer":
+        # A TCP alias and its emulator serial must share the same session/journal.
+        return f"emulator-{5554 + 2 * target.index}"
     if (target.emulator == "bluestacks" and target.conf is not None
             and target.instance and target.instance != target.serial):
         return f"bluestacks:{target.conf.resolve()}:{target.instance}"
@@ -1764,6 +1819,10 @@ def main():
     parser.add_argument("--mode", choices=("wave", "replay", "skip", "skip10", "skip20", "skip30"), default="wave")
     parser.add_argument("--boss-skill", choices=SKILL_SLOTS, metavar="SLOT",
                         help="reserve one skill for BOSS (archer-1, archer-2, or hero-1 to hero-9)")
+    parser.add_argument("--boss-skills", nargs="+", choices=CONFIGURABLE_SKILL_SLOTS, metavar="SLOT",
+                        help="reserve multiple skills for BOSS (smith, archer-1/2, hero-1 to hero-9)")
+    parser.add_argument("--disabled-skills", nargs="+", choices=CONFIGURABLE_SKILL_SLOTS, metavar="SLOT",
+                        help="never cast these skills, including during BOSS")
     parser.add_argument("--boss-altar-skill", action=argparse.BooleanOptionalAction, default=False,
                         help="tap the Altar skill at (118, 180) once when BOSS appears")
     parser.add_argument("--skip", nargs="?", const=SKIP_GEM_THRESHOLD, type=int, choices=SKIP_TIERS,

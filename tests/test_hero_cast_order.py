@@ -87,14 +87,14 @@ class HeroDecisionTests(unittest.TestCase):
     def test_each_decision_scans_from_hero_one_and_preserves_priority(self):
         player = self.make_player()
         self.assertEqual(player.cast(0, (5,)).name, "cast skill 4")
-        self.assertEqual(player.cast(1, (0, 2, 6)).name, "cast archer skill 1")
-        # Hero 1 becomes ready after the Archer, so it wins over Hero 5.
-        self.assertEqual(player.cast(2, (2, 6)).name, "cast skill 1")
-        self.assertEqual(player.cast(3, (1, 6), smith_ready=True, hp_low=True).name,
+        self.assertEqual(player.cast(1, (0, 6)).name, "cast skill 5")
+        # Hero 1 becomes ready while the Archer is waiting, so it goes first.
+        self.assertEqual(player.cast(2, (0, 2, 6)).name, "cast skill 1")
+        self.assertEqual(player.cast(3, (0, 1, 6), smith_ready=True, hp_low=True).name,
                          "cast Smith (HP < 50%)")
-        self.assertEqual(player.cast(4, (1, 6), smith_ready=True, hp_low=True).name,
-                         "cast archer skill 2")
-        self.assertEqual(player.cast(5, (6,)).name, "cast skill 5")
+        self.assertEqual(player.cast(4, (0, 1, 6), smith_ready=True, hp_low=True).name,
+                         "cast archer skill 1")
+        self.assertEqual(player.cast(5, (1, 6)).name, "cast archer skill 2")
 
     def test_shared_015_second_interval_for_smith_archer_and_heroes(self):
         for humanize in (False, True):
@@ -105,23 +105,23 @@ class HeroDecisionTests(unittest.TestCase):
                                  "cast Smith (HP < 50%)")
                 self.assertIsNone(player.cast(0.149, ready, smith_ready=True, hp_low=True))
                 self.assertEqual(player.cast(0.15, ready, smith_ready=True, hp_low=True).name,
-                                 "cast archer skill 1")
+                                 "cast skill 1")
                 self.assertIsNone(player.cast(0.29, ready, smith_ready=True, hp_low=True))
                 self.assertEqual(player.cast(0.31, ready, smith_ready=True, hp_low=True).name,
-                                 "cast archer skill 2")
+                                 "cast skill 2")
                 self.assertIsNone(player.cast(0.44, ready, smith_ready=True, hp_low=True))
                 self.assertEqual(player.cast(0.47, ready, smith_ready=True, hp_low=True).name,
-                                 "cast skill 1")
+                                 "cast archer skill 1")
                 self.assertIsNone(player.cast(0.61, ready, smith_ready=True, hp_low=True))
                 self.assertEqual(player.cast(0.63, ready, smith_ready=True, hp_low=True).name,
-                                 "cast skill 2")
+                                 "cast archer skill 2")
 
     def test_reserved_hero_waits_for_boss_and_rearms_after_cooldown(self):
         player = self.make_player(boss_skill=6)
         self.assertIsNone(player.cast(0, (6,)))
-        self.assertEqual(player.cast(1, (0, 2, 6), boss_visible=True).name, "cast archer skill 1")
-        self.assertEqual(player.cast(2, (2, 6), boss_visible=True).name, "cast skill 5")
-        self.assertEqual(player.cast(3, (2, 6), boss_visible=True).name, "cast skill 1")
+        self.assertEqual(player.cast(1, (0, 2, 6), boss_visible=True).name, "cast skill 5")
+        self.assertEqual(player.cast(2, (0, 2, 6), boss_visible=True).name, "cast skill 1")
+        self.assertEqual(player.cast(3, (0, 2, 6), boss_visible=True).name, "cast archer skill 1")
         self.assertIsNone(player.cast(4, (), boss_visible=True))
         self.assertIsNone(player.cast(5, (), boss_visible=True))
         self.assertIsNone(player.cast(6, (6,)))
@@ -134,6 +134,30 @@ class HeroDecisionTests(unittest.TestCase):
         self.assertEqual(altar.name, "cast altar skill")
         self.assertEqual((altar.point, altar.slot), (ALTAR_SKILL_POINT, "altar"))
         self.assertIsNone(player.cast(0.7, (), boss_visible=True))
+
+    def test_multiple_reserved_skills_wait_for_boss_and_disabled_skills_never_fire(self):
+        player = Player("wave", lambda *args: None, boss_skills=(2, 6, 1), disabled_skills=(3,))
+        ready = (0, 1, 2, 3, 4, 6)
+        self.assertEqual(player.cast(0, ready).name, "cast skill 3")
+        self.assertEqual(player.cast(1, ready, boss_visible=True).name, "cast skill 1")
+        self.assertEqual(player.cast(2, ready, boss_visible=True).name, "cast skill 5")
+        self.assertEqual(player.cast(3, ready, boss_visible=True).name, "cast archer skill 1")
+        self.assertIsNone(player.cast(4, ready))
+        self.assertEqual(player.cast(5, ready, boss_visible=True).name, "cast archer skill 2")
+        self.assertIsNone(player.cast(6, ready, boss_visible=True))
+
+    def test_disabling_all_skills_also_blocks_smith_and_reserved_boss_skills(self):
+        player = Player("wave", lambda *args: None, boss_skills=(2,),
+                        disabled_skills=(*range(len(autoplay.SKILLS)), "smith"))
+        for boss in (False, True):
+            self.assertIsNone(player.cast(0, tuple(range(len(autoplay.SKILLS))),
+                                          smith_ready=True, hp_low=True, boss_visible=boss))
+
+    def test_smith_can_be_reserved_for_boss_while_still_requiring_low_hp(self):
+        player = Player("wave", lambda *args: None, boss_skills=("smith",))
+        self.assertIsNone(player.cast(0, (), smith_ready=True, hp_low=True))
+        self.assertIsNone(player.cast(1, (), smith_ready=True, hp_low=False, boss_visible=True))
+        self.assertEqual(player.cast(2, (), smith_ready=True, hp_low=True, boss_visible=True).slot, "smith")
 
     def test_boss_altar_skill_can_be_disabled(self):
         player = self.make_player()
@@ -241,13 +265,13 @@ class HeroPlayTests(unittest.TestCase):
             shell.return_value.close.assert_called_once()
             self.assertEqual(vision.return_value.classify.call_count, 2)
 
-    def test_live_casts_enforce_wall_clock_spacing_after_archer(self):
+    def test_live_casts_enforce_wall_clock_spacing_before_archer(self):
         frame = Image.new("RGB", (1280, 720))
         battle = Screen("battle", ready=(0, 2))
         clock = SimpleNamespace(now=10.0)
 
         def acknowledge_tap(_adb, _serial, x, _y):
-            if x == 135:
+            if x == 293:
                 clock.now = 10.1
             return True
 
@@ -270,7 +294,7 @@ class HeroPlayTests(unittest.TestCase):
             autoplay.play(self.args(tap=True), self.target(), lambda *args: None, None)
             human.assert_not_called()
             self.assertEqual(shell.return_value.tap.call_args_list,
-                             [call(Path("adb"), "device", 135, 405), call(Path("adb"), "device", 293, 184)])
+                             [call(Path("adb"), "device", 293, 184), call(Path("adb"), "device", 135, 405)])
             self.assertAlmostEqual(sleep.call_args.args[0], 0.05)
 
     def test_tap_overlaps_next_capture_and_logs_actual_send_time(self):

@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 from PIL import Image
 
-from autoplay import HERO_SKILLS, Player, TEMPLATES, Vision
+from autoplay import ARCHER_SKILLS, HERO_SKILLS, Player, TEMPLATES, Vision
 
 
 class BattleAlignmentTests(unittest.TestCase):
@@ -109,6 +109,49 @@ class NativeAdbBattleTests(unittest.TestCase):
         self.assertIsNone(player.feed(0, screen))
         self.assertIsNone(player.feed(0.44, screen))
         self.assertEqual(player.feed(0.45, screen).name, "cast skill 1")
+
+
+class TripleSpeedBattleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.vision = Vision()
+        with Image.open(Path(__file__).parent / "fixtures" / "battle_wave_3x.png") as image:
+            cls.rgb = np.asarray(image.convert("RGB"), dtype=np.int16)
+
+    def test_3x_reference_matches_with_the_same_vertical_alignment_rules(self):
+        x0, y0, x1, y1 = TEMPLATES["speed"][0]
+        difference = np.mean(np.abs(self.rgb[y0:y1, x0:x1] - self.vision.templates["speed"]))
+        self.assertGreater(difference, TEMPLATES["speed"][1])  # The old 2x template rejects this frame.
+        for offset in (-3, 0, 3):
+            with self.subTest(offset=offset):
+                rgb = np.roll(self.rgb, offset, axis=0)
+                self.assertTrue(self.vision.matches(rgb, "speed", offset))
+                self.assertEqual(self.vision._classify_game_screen(rgb).name, "battle")
+
+    def test_3x_still_requires_hud_wave_and_the_correct_speed_icon(self):
+        for box in ((0, 0, 34, 44), (610, 31, 714, 78), (15, 615, 110, 720)):
+            with self.subTest(box=box):
+                rgb = self.rgb.copy()
+                x0, y0, x1, y1 = box
+                rgb[y0:y1, x0:x1] = 0
+                self.assertNotEqual(self.vision._classify_game_screen(rgb).name, "battle")
+        # The neighboring replay arrow is blue too, but is not a speed control.
+        rgb = self.rgb.copy()
+        rgb[634:680, 25:96] = self.rgb[634:680, 120:191]
+        self.assertNotEqual(self.vision._classify_game_screen(rgb).name, "battle")
+
+    def test_3x_casts_ready_hero_before_town_archer_after_entry_delay(self):
+        rgb = self.rgb.copy()
+        for _, x, bar_y, _ in (HERO_SKILLS[0], ARCHER_SKILLS[0]):
+            rgb[bar_y - 2:bar_y + 3, x - 24:x + 25] = (10, 200, 220)
+        screen = self.vision._classify_game_screen(rgb)
+        self.assertEqual(screen.name, "battle")
+        self.assertIn(0, screen.ready)
+        self.assertIn(2, screen.ready)
+        player = Player("wave", lambda *args: None, watch_ads=False)
+        self.assertIsNone(player.feed(0, screen))
+        self.assertEqual(player.feed(0.45, screen).name, "cast skill 1")
+        self.assertEqual(player.feed(0.61, screen).name, "cast archer skill 1")
 
 
 if __name__ == "__main__":

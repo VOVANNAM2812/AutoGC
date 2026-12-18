@@ -2,6 +2,30 @@
 
 Tool Python đọc màn hình Grow Castle để đánh wave tiếp theo, Skip 30 hoặc Replay, kích hoạt kỹ năng đã hồi, tự nâng cấp Hero hoặc Tháp bằng kim cương và xem quảng cáo thưởng vàng. Với `--auto-captcha`, auto play tự thử giải CAPTCHA rồi tiếp tục khi nhận ra màn game đã trở lại. Tool mặc định chạy cho **BlueStacks 5** (kể cả cài ổ đĩa tùy chỉnh và chạy nhiều cửa sổ **Multi-Instance** cùng lúc) và vẫn giữ tương thích với **LDPlayer 9**.
 
+## Giao diện ứng dụng Windows
+
+Sau khi cài đặt theo mục 1, nhấp đúp **`start_gui.bat`** để mở giao diện, hoặc chạy:
+
+```powershell
+.\.venv\Scripts\python.exe desktop_app.py
+```
+
+Giao diện dùng Tkinter đi kèm Python, không cần cài thêm thư viện giao diện.
+
+Ảnh đại diện nằm trong `assets/autugc-icon.png`; biểu tượng Windows nhiều kích thước nằm trong `assets/autugc-icon.ico`. Ứng dụng hiển thị biểu tượng ở thanh bên, tiêu đề cửa sổ và thanh tác vụ. Giữ thư mục `assets` cùng mã nguồn khi sao chép ứng dụng.
+
+Chạy `./create_shortcut.ps1` trong PowerShell để tạo lối tắt **AutuGC.lnk** ngay trong thư mục dự án với biểu tượng riêng. Nhấp đúp lối tắt để mở ứng dụng. Nếu chuyển dự án sang thư mục khác, chạy lại script để cập nhật đường dẫn của lối tắt.
+
+1. Chọn **BlueStacks 5** hoặc **LDPlayer 9**, bấm **Quét giả lập**, rồi chọn instance bên trái. Quét chỉ đọc danh sách/config/cửa sổ, không gửi thao tác vào game. Nếu không thấy giả lập, mở tab **Kết nối nâng cao** để chọn tên instance, chỉ số hoặc serial và đường dẫn ADB/config/ldconsole. LDPlayer mặc định tìm console ở `D:\LDPlayer\LDPlayer9\ldconsole.exe`; chọn đường dẫn khác nếu cần.
+   Với **LDPlayer 9**, bấm **Mở LDPlayer & vào game** bên dưới nút Quét giả lập để mở instance đang chọn, chờ Android/ADB sẵn sàng rồi mở Grow Castle. Nếu instance đã mở thì dùng ngay, không khởi động lại. **Tự chọn cửa sổ** dùng instance **0**; khi có nhiều instance, chọn rõ chỉ số hoặc serial dạng `emulator-5554`. Game phải được cài sẵn trên instance đó. Tiến trình hiện trong nhật ký; nút **Bắt đầu** chạy auto riêng sau khi game tải xong. Đóng ứng dụng sẽ hủy phần chờ mở game, giữ LDPlayer đã mở. Nút mở game chỉ bật khi chọn LDPlayer và không mở game lại trên instance đang có phiên auto.
+2. Chọn **Wave**, **Replay 100%** hoặc **Skip 10/20/30**; bật/tắt quảng cáo, CAPTCHA và độ trễ thao tác. Chỉ chọn **một** kiểu nâng cấp Hero hoặc Tháp. Ô Hero được đánh số 1–12; để trống số cấp/đợt để dùng mặc định của phần tự động.
+   Trong tab **Kỹ năng Boss**, mỗi **Hero 1–9**, **Town Archer 1/2** và **Smith** có hai checkbox: **Dùng** để bật/tắt skill và **Chỉ Boss** để giữ skill đến màn Boss. Có thể tích nhiều skill Boss cùng lúc. Bỏ **Dùng** sẽ tắt skill cả ở wave thường lẫn Boss; tích **Dùng** và bỏ **Chỉ Boss** để dùng bình thường. Smith vẫn chỉ hồi khi HP dưới 50%. Bật **Dùng Altar skill khi gặp Boss** để bấm Altar một lần khi Boss xuất hiện. Các lựa chọn được lưu riêng cho từng giả lập; cấu hình một skill Boss cũ được nạp vào checkbox tương ứng.
+3. **Chạy thử (không bấm)** được bật mặc định cho cấu hình mới. Bấm **Bắt đầu** để quan sát hành động dự kiến. Bỏ chọn Chạy thử để gửi thao tác thật. Thời gian `0` chạy liên tục; nhập số giây dương để tự dừng.
+4. Theo dõi bảng **Phiên làm việc** và **Nhật ký hoạt động**. Chọn một hàng rồi bấm **Dừng phiên chọn**, hoặc **Dừng tất cả**. Có thể chọn instance khác và bắt đầu phiên riêng; khi chạy nhiều phiên, cần chọn rõ từng instance. Cấu hình của mỗi instance được lưu riêng trong `desktop_settings.json`, được nhớ khi chuyển instance, bắt đầu hoặc đóng ứng dụng; **Lưu cấu hình / Ctrl+S** lưu ngay.
+5. Nhật ký đầy đủ của từng phiên nằm trong `logs/desktop-*.log`; nút **Mở nhật ký** mở thư mục chứa chúng. Chọn **Chỉ phiên chọn** để lọc nhật ký trên màn hình. Giao diện giữ tối đa 2.500 dòng gần nhất.
+
+**Dừng** yêu cầu tiến trình auto thoát và giải phóng tài nguyên như khi nhấn Ctrl+C. Nếu sau 8 giây tác vụ chưa phản hồi, giao diện kết thúc cây tiến trình của phiên đó. Đóng ứng dụng khi còn phiên chạy sẽ hỏi để dừng các phiên trước khi thoát. Không có chức năng tạm dừng/tiếp tục giữa chừng trong bản này. Các yêu cầu về ADB và độ phân giải giả lập ở mục 1 vẫn áp dụng. Khi dùng `Tự chọn cửa sổ`, cách chọn thiết bị giữ nguyên theo CLI; hãy chọn instance cụ thể khi có nhiều cửa sổ.
+
 ## 1. Cài đặt
 
 - **Windows** với Python 3.10 trở lên. Chế độ đọc video dùng Windows Media Foundation.
@@ -88,7 +112,7 @@ Chỉ `--tap` mới gửi thao tác bấm. Mỗi instance có khóa phiên riên
 | Tình huống | Hành động |
 | --- | --- |
 | Màn chính | Tool nhận diện các nút từ ảnh mẫu và bấm **Battle** hoặc **Replay** theo chế độ đang chạy. Trong menu Replay, tool chọn ô **100%**. |
-| Đang đánh | Nhận diện HUD, nút tốc độ và **WAVE** hoặc **BOSS**, cho phép các dấu giao diện cùng lệch dọc tối đa 3 pixel trên khung 1280 × 720; theo dõi 2 kỹ năng Archer và 9 ô Hero. Sau khi bấm một ô, chỉ bấm lại ô đó khi thanh được thấy không đầy trong 2 khung hình liên tiếp. |
+| Đang đánh | Nhận diện HUD, nút tốc độ **2x hoặc 3x** (mẫu riêng cho từng biểu tượng) và **WAVE** hoặc **BOSS**, cho phép các dấu giao diện cùng lệch dọc tối đa 3 pixel trên khung 1280 × 720; theo dõi 2 kỹ năng Archer và 9 ô Hero. Sau khi bấm một ô, chỉ bấm lại ô đó khi thanh được thấy không đầy trong 2 khung hình liên tiếp. |
 | Rương **Mimic** | Ở mọi chế độ auto (`wave`, `replay`, màn thường, màn Boss hay màn chính), khi thấy rương **Mimic** mở miệng có bàn tay chỉ vào trên sân, tool ưu tiên bấm trực tiếp vào rương để nhận thưởng ngay. |
 | Hộp **Wave Skip** | Mặc định bấm **X** để đóng hộp và tiếp tục đánh. Khi bật `--skip [10\|20\|30]` (mặc định `30` nếu không truyền số, hoặc `--mode skip` / `skip10` / `skip20` / `skip30`), tool ưu tiên nhận diện mốc đã chọn và bấm ngay khi xác nhận đủ **kim cương trắng** và đúng nút **10 / 20 / 30 WAVES**; nếu xác nhận chưa đủ thì bấm **X**. Nếu chưa đọc được kim cương hoặc chưa nhận diện được nút, tool ghi lý do và tiếp tục quan sát; hộp có thể tự hết giờ trước khi nhận diện được. |
 | **Victory** | Tool chờ về màn chính, ưu tiên hộp thưởng vàng nếu đã bật tự xem quảng cáo, rồi tiếp tục theo chế độ hiện tại. |
@@ -183,18 +207,19 @@ Tool hỗ trợ 3 tầng thu hình CAPTCHA theo thứ tự ưu tiên để đạ
 2. **Luồng `adb exec-out screencap` thô tốc độ cao** nếu bản Android của giả lập không hỗ trợ `screenrecord`.
 3. **Chụp khung game 16:9 của cửa sổ giả lập trên Windows** làm phương án dự phòng cuối.
 
-Nếu bộ dò trả về `no selection` vì bất kỳ lý do nào, tool chạm **cốc trên cùng (top)** rồi chờ **10 giây** trước lần thử tiếp theo. Các lỗi khác (hoặc khi hiện lại nút **START**) thì thử lại sau 3 giây. Tối đa 3 lần; nếu sau lần thứ 3 vẫn còn CAPTCHA, tool dừng tự giải và chờ người chơi giải tay. Tối đa 10 bản ghi `.mp4` chưa chọn gần nhất được giữ trong `logs` để kiểm tra lại bằng `captcha.py`.
+Nếu bộ dò trả về `no selection` vì bất kỳ lý do nào, tool chạm **cốc trên cùng (top)** rồi chờ **10 giây** trước lần thử tiếp theo. Các lỗi khác (hoặc khi hiện lại nút **START**) thì thử lại sau 3 giây. Tool tiếp tục thử không giới hạn số lần cho đến khi CAPTCHA được giải hoặc phiên chạy kết thúc; số lần thử trong log tăng dần trong suốt lượt CAPTCHA. Tối đa 10 bản ghi `.mp4` chưa chọn gần nhất được giữ trong `logs` để kiểm tra lại bằng `captcha.py`.
 
 ### Kỹ năng hồi máu khẩn cấp Smith & cơ chế giả lập thao tác người thật (`--humanize`)
 
 - **Tự cast Smith khi máu lâu đài `< 50%`**: Tool theo dõi thanh hồi chiêu của ô Hero **hàng trên cùng ở giữa** `(373, 92)` và mức máu tại mốc `50%` của thanh **Castle HP**. Khi máu `>= 50%` tool giữ nguyên không bấm phí; ngay khi máu tụt `< 50%` sẽ ưu tiên bấm Smith trước tiên.
-- **Cast skill nhanh**. Tool ưu tiên **Smith (`HP < 50%`) → Archer 1 → Archer 2**, rồi quét Hero **1..9** từ trái sang phải, trên xuống dưới. Mỗi ô được bấm lại sau 2 khung hình trận liên tiếp cho thấy thanh chưa đầy, hoặc khi sang trận mới. Trận cần ổn định ít nhất **`0.45s`**. Tool chụp khung hình kế tiếp song song với lệnh cast trước đó. Khoảng cách tối thiểu giữa hai lệnh là **`0.15s`**. Dòng log `TAP cast ...` ghi thời điểm gửi lệnh, nên khoảng cách thực tế còn phụ thuộc vào tốc độ ADB và giả lập. Tool bỏ qua ảnh lệch tỉ lệ 16:9 quá 3% và tạm dừng cast khi quảng cáo, CAPTCHA hoặc menu đang mở.
+- **Cast skill nhanh**. Tool ưu tiên **Smith (`HP < 50%`) → Hero 1..9 → Town Archer 1 → Town Archer 2**. Các Hero được quét từ trái sang phải, trên xuống dưới; Town Archer chỉ được kích khi không còn Hero sẵn sàng và được phép dùng. Mỗi ô được bấm lại sau 2 khung hình trận liên tiếp cho thấy thanh chưa đầy, hoặc khi sang trận mới. Trận cần ổn định ít nhất **`0.45s`**. Tool chụp khung hình kế tiếp song song với lệnh cast trước đó. Khoảng cách tối thiểu giữa hai lệnh là **`0.15s`**. Dòng log `TAP cast ...` ghi thời điểm gửi lệnh, nên khoảng cách thực tế còn phụ thuộc vào tốc độ ADB và giả lập. Tool bỏ qua ảnh lệch tỉ lệ 16:9 quá 3% và tạm dừng cast khi quảng cáo, CAPTCHA hoặc menu đang mở.
 - **Chụp ảnh trên LDPlayer**. Mặc định dùng ảnh ADB rời, cách nhau ít nhất **`0.30s`** để giảm tải giả lập. Thêm `--battle-stream` để bật luồng ảnh RGB liên tục trong trận. BlueStacks bật luồng này theo mặc định. Dùng `--no-battle-stream` để chọn ảnh ADB rời.
-- **Chừa skill cho Boss**. Thêm `--boss-skill hero-5` để giữ kỹ năng ô Hero ở giữa đến khi xuất hiện thanh **BOSS**. Chọn một ô từ `hero-1` đến `hero-9` hoặc `archer-1`, `archer-2`.
+- **Chọn skill sử dụng**. Bỏ checkbox **Dùng** ở tab **Kỹ năng Boss** để tắt một skill. CLI tương ứng: `--disabled-skills hero-3 archer-2 smith`; những skill này không được kích cả khi gặp Boss. Mặc định các Hero, Town Archer và Smith đều được bật.
+- **Chừa nhiều skill cho Boss**. Tích các checkbox **Chỉ Boss** hoặc dùng `--boss-skills hero-1 hero-5 archer-2` để giữ nhiều kỹ năng đến khi xuất hiện thanh **BOSS**. Có thể chọn `smith`, `hero-1` đến `hero-9`, `archer-1`, `archer-2`. Các Hero được giữ sẽ ưu tiên trong nhóm Hero tại màn Boss; Town Archer vẫn dùng sau Hero. Cờ cũ `--boss-skill hero-5` vẫn dùng được.
 - **Altar skill cho Boss**. Bật `--boss-altar-skill` để bấm thêm Altar skill tại góc trái `(118, 180)` một lần khi xuất hiện thanh **BOSS**. Tắt rõ ràng bằng `--no-boss-altar-skill`; mặc định tính năng này tắt.
 - **Mặc định bật `--humanize` khi chạy `--tap`** (có thể tắt bằng `--no-humanize`):
   - Smith, Archer và Hero dùng chung một kết nối ADB để bấm đúng tâm ô sau khi kiểm tra game đang ở foreground. Trong chế độ xem trước, log có dạng `PREVIEW cast skill 1 (293, 184)`.
-  - Wave Skip giữ chạm nhanh **`35–60ms`** kèm lệch tọa độ. Các nút ngoài trận, quảng cáo và CAPTCHA dùng chạm tự nhiên (`46–162ms`) với độ trượt vi mô (`0–2px`). Tool thay đổi nhịp thao tác ngoài trận và tự nghỉ ngắn vài giây ở màn chính sau mỗi `18–32` trận.
+  - Chọn mốc hoặc đóng **Wave Skip** đều bấm ngay khi nhận diện được hộp và xác định hành động, bỏ thời gian chờ menu; giữ chạm nhanh **`35–60ms`** kèm lệch tọa độ. Các nút ngoài trận khác, quảng cáo và CAPTCHA dùng chạm tự nhiên (`46–162ms`) với độ trượt vi mô (`0–2px`). Tool thay đổi nhịp thao tác ngoài trận và tự nghỉ ngắn vài giây ở màn chính sau mỗi `18–32` trận.
   - Đặt tên file quay tạm trung lập trong Android (`/data/local/tmp/scr_*.mp4`) và tự xóa sạch sau mỗi lượt CAPTCHA.
 
 ### Bộ dò CAPTCHA độc lập
@@ -220,6 +245,10 @@ Nếu vẫn muốn chạy trên LDPlayer 9, thêm `--emulator ldplayer` hoặc t
 .\.venv\Scripts\python.exe ldplayer_captcha.py --index 0 --tap
 ```
 
+Để chạy hai LDPlayer cùng lúc, bật **ADB local connection** riêng trong cài đặt của **từng instance**, rồi khởi động lại instance vừa đổi. Trong giao diện tool, chọn instance **0** và bấm **Bắt đầu**, sau đó chọn instance **1** và bấm **Bắt đầu** lần nữa; mỗi phiên có cấu hình, khóa và nhật ký riêng. Chỉ số `0` tương ứng `emulator-5554` / `127.0.0.1:5555`, chỉ số `1` tương ứng `emulator-5556` / `127.0.0.1:5557`. Tool tự thử cổng ADB cục bộ đúng instance nếu serial `emulator-*` chưa được ADB nhận diện, và báo rõ instance nào đang tắt ADB.
+
+Khi chạy autoplay với **LDPlayer và `--tap`** (kể cả từ giao diện Windows), tool tự khởi động lại đúng instance nếu lệnh ADB bị timeout/lỗi hoặc thiết bị mất kết nối. Nếu quảng cáo chưa trở lại game sau **100 giây**, tool cũng khởi động lại instance đó. Tool chờ Android khởi động xong, mở lại **Grow Castle**, rồi tiếp tục chế độ đã chọn. Nếu LDPlayer bị treo không chịu đóng, tool kết thúc các tiến trình của đúng instance đó trước khi mở lại. Nhật ký có dòng `LDPlayer recovery` để theo dõi tiến trình phục hồi. Thời gian phục hồi vẫn tính vào `--seconds`; có thể dừng bằng Ctrl+C hoặc nút Dừng trong giao diện.
+
 ## 6. Tổng hợp nhanh các cờ dòng lệnh (`autoplay.py`)
 
 | Nhóm | Cờ | Mặc định | Tác dụng ngắn gọn |
@@ -233,7 +262,9 @@ Nếu vẫn muốn chạy trên LDPlayer 9, thêm `--emulator ldplayer` hoặc t
 | **Tự động & chống bot** | `--ads` / `--no-ads` | `--ads` | Bật / tắt tự mở và đóng quảng cáo thưởng vàng **GET**. |
 | | `--auto-captcha` / `--no-auto-captcha` | `--auto-captcha` | Bật / tắt tự giải CAPTCHA cốc kim cương khi chạy `--tap`. |
 | | `--humanize` / `--no-humanize` | `--humanize` | Bật / tắt lệch tọa độ chạm tự nhiên, biến thiên thời gian ngoài trận & nghỉ ngắn chống phát hiện bot. |
-| | `--boss-skill SLOT` | Tắt | Chừa một skill đến khi xuất hiện thanh Boss, ví dụ `--boss-skill hero-5`. |
+| | `--boss-skill SLOT` | Tắt | Chừa một skill đến khi xuất hiện thanh Boss (cờ cũ), ví dụ `--boss-skill hero-5`. |
+| | `--boss-skills SLOT [SLOT ...]` | Tắt | Chừa nhiều skill cho Boss, ví dụ `--boss-skills hero-1 hero-5 archer-2`. |
+| | `--disabled-skills SLOT [SLOT ...]` | Không tắt skill nào | Tắt các skill đã chọn ở mọi màn, ví dụ `--disabled-skills hero-3 smith`. |
 | | `--boss-altar-skill` / `--no-boss-altar-skill` | Tắt | Bấm Altar skill tại `(118, 180)` một lần khi xuất hiện thanh Boss. |
 | **Nâng cấp kim cương** | `--upgrade-hero [GEMS]` | Tắt (`50` nếu bật) | Tự nâng Hero ở ô đã chọn khi kim cương trắng `>= GEMS` (hỗ trợ nút `+10`). |
 | | `--upgrade-hero hero-N` | Tắt | Chọn ô `hero-1` đến `hero-9`, tự nâng và chừa lại ít nhất 1 kim cương trắng. |

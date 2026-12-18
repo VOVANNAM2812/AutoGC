@@ -27,27 +27,32 @@ class SkipSelectionTests(unittest.TestCase):
                     self.assertIsNone(player.feed(0.3, offer))  # do not double spend
 
     def test_live_play_uses_fast_humanized_skip_tap(self):
-        args = SimpleNamespace(mode="wave", skip=10, tap=True, humanize=True,
-                               upgrade_hero=None, upgrade_tower=None, upgrade_gems=None,
-                               upgrade_levels=None, auto_captcha=False, ads=False,
-                               video=None, serial="device", seconds=1)
-        frame = Image.new("RGB", (1280, 720))
-        offer = Screen("skip", (888, 216), gems=11, skip_options=((10, (469, 365)),))
-        with patch.object(autoplay, "ensure_adb_connected", return_value="device"), \
-                patch.object(autoplay, "adb_frames", return_value=iter([(0, frame, None)])), \
-                patch.object(autoplay, "foreground_window", return_value=("com.raongames.growcastle", "game")), \
-                patch.object(autoplay, "Vision") as vision, \
-                patch.object(autoplay, "human_tap", return_value=(469, 365)) as tap, \
-                patch("builtins.print"):
-            # play() refreshes the serial with dataclasses.replace.
-            from emulator import EmulatorTarget
-            target = EmulatorTarget(emulator="ldplayer", adb=Path("adb"), serial="device",
-                                    instance="test", display_name="test")
-            vision.return_value.classify.return_value = offer
-            autoplay.play(args, target, lambda *args: None, None)
-            self.assertEqual(vision.call_args.kwargs["skip_tier"], 10)
-            self.assertEqual(tap.call_args.kwargs["duration_range"], (35, 60))
-            self.assertEqual(tap.call_args.args[2], (469, 365))
+        for skip, gems, expected_point in ((10, 11, (469, 365)),
+                                           (None, 11, (888, 216)),
+                                           (10, 9, (888, 216))):
+            with self.subTest(skip=skip, gems=gems):
+                args = SimpleNamespace(mode="wave", skip=skip, tap=True, humanize=True,
+                                       upgrade_hero=None, upgrade_tower=None, upgrade_gems=None,
+                                       upgrade_levels=None, auto_captcha=False, ads=False,
+                                       video=None, serial="device", seconds=1)
+                frame = Image.new("RGB", (1280, 720))
+                offer = Screen("skip", (888, 216), gems=gems, skip_options=((10, (469, 365)),))
+                with patch.object(autoplay, "ensure_adb_connected", return_value="device"), \
+                        patch.object(autoplay, "adb_frames", return_value=iter([(0, frame, None)])), \
+                        patch.object(autoplay, "foreground_window", return_value=("com.raongames.growcastle", "game")), \
+                        patch.object(autoplay, "Vision") as vision, \
+                        patch.object(autoplay, "human_tap", return_value=expected_point) as tap, \
+                        patch("builtins.print"):
+                    # play() refreshes the serial with dataclasses.replace.
+                    from emulator import EmulatorTarget
+                    target = EmulatorTarget(emulator="ldplayer", adb=Path("adb"), serial="device",
+                                            instance="test", display_name="test")
+                    vision.return_value.classify.return_value = offer
+                    autoplay.play(args, target, lambda *args: None, None)
+                    self.assertEqual(vision.call_args.kwargs["skip_tier"], skip or 0)
+                    tap.assert_called_once()
+                    self.assertEqual(tap.call_args.kwargs["duration_range"], (35, 60))
+                    self.assertEqual(tap.call_args.args[2], expected_point)
 
     def test_waits_for_requested_button_and_then_selects_it(self):
         for tier in (10, 20, 30):
@@ -75,11 +80,13 @@ class SkipSelectionTests(unittest.TestCase):
 
     def test_skip_disabled_or_replay_still_closes(self):
         for mode, skip in (("wave", False), ("replay", 10)):
-            with self.subTest(mode=mode):
-                player = Player(mode, lambda *args: None, skip_waves=skip)
-                offer = Screen("skip", (888, 216), gems=100, skip_options=((10, (469, 365)),))
-                player.feed(0, offer)
-                self.assertEqual(player.feed(0.3, offer).name, "close Wave Skip")
+            for humanize in (False, True):
+                with self.subTest(mode=mode, humanize=humanize):
+                    player = Player(mode, lambda *args: None, skip_waves=skip, humanize=humanize)
+                    offer = Screen("skip", (888, 216), gems=100, skip_options=((10, (469, 365)),))
+                    action = player.feed(0, offer)
+                    self.assertEqual((action.name, action.point), ("close Wave Skip", (888, 216)))
+                    self.assertIsNone(player.feed(0.3, offer))
 
 
 class SkipVisionTests(unittest.TestCase):

@@ -2,6 +2,7 @@
 
 import ctypes as ct
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import random
 import re
@@ -403,6 +404,34 @@ def _connect_tcp_adb(adb: Path, serial: str) -> bool:
     return False
 
 
+def _ldplayer_tcp_serial(serial: str) -> str | None:
+    match = re.fullmatch(r"emulator-(\d+)", serial)
+    if match:
+        port = int(match.group(1))
+        if 5554 <= port < 65535 and (port - 5554) % 2 == 0:
+            return f"127.0.0.1:{port + 1}"
+    return None
+
+
+def _check_ldplayer_adb_config(adb: Path, serial: str, ldconsole: Path | None) -> None:
+    endpoint = _ldplayer_tcp_serial(serial)
+    if endpoint is None:
+        return
+    index = (int(serial.removeprefix("emulator-")) - 5554) // 2
+    directory = Path(ldconsole if ldconsole is not None else adb).parent
+    config = directory / "vms" / "config" / f"leidian{index}.config"
+    try:
+        data = json.loads(config.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return
+    if isinstance(data, dict) and data.get("basicSettings.adbDebug") == 0:
+        raise RuntimeError(
+            f"LDPlayer instance {index}: ADB is disabled in {config}. "
+            "Enable ADB local connection in this instance's settings, then restart it. "
+            "Each LDPlayer instance needs ADB enabled separately."
+        )
+
+
 def ensure_adb_connected(
     adb: Path,
     serial: str,
@@ -410,9 +439,15 @@ def ensure_adb_connected(
     conf: Path | None = None,
     instance_key: str | None = None,
     allow_port_refresh: bool = False,
+    ldconsole: Path | None = None,
 ) -> str:
     if _adb_state(adb, serial) == "device":
         return serial
+    ldplayer_endpoint = _ldplayer_tcp_serial(serial)
+    if ldplayer_endpoint is not None:
+        _check_ldplayer_adb_config(adb, serial, ldconsole)
+        if _connect_tcp_adb(adb, ldplayer_endpoint):
+            return ldplayer_endpoint
     if is_tcp_serial(serial):
         if _connect_tcp_adb(adb, serial):
             return serial
@@ -444,10 +479,11 @@ def adb_run(adb: Path, serial: str, *arguments, timeout=8) -> bytes:
     try:
         return run(adb, "-s", serial, *arguments, timeout=timeout)
     except subprocess.CalledProcessError as exc:
-        err = exc.stderr.decode(errors="replace").lower()
-        if is_tcp_serial(serial) and ("offline" in err or "not found" in err or "closed" in err):
-            if _connect_tcp_adb(adb, serial):
-                return run(adb, "-s", serial, *arguments, timeout=timeout)
+        err = (exc.stderr or b"").decode(errors="replace").lower()
+        endpoint = serial if is_tcp_serial(serial) else _ldplayer_tcp_serial(serial)
+        if endpoint and ("offline" in err or "not found" in err or "closed" in err):
+            if _connect_tcp_adb(adb, endpoint):
+                return run(adb, "-s", endpoint, *arguments, timeout=timeout)
         raise
 
 
@@ -1187,6 +1223,16 @@ def resolve_target(
         console_path = Path(ldconsole) if ldconsole is not None else _DEFAULT_LDCONSOLE
         adb_path = Path(adb) if adb is not None else console_path.with_name("adb.exe")
         idx = 0 if index is None else index
+        serial_match = re.fullmatch(r"(emulator-|127\.0\.0\.1:|localhost:)(\d+)", serial or "", re.IGNORECASE)
+        if serial_match:
+            port = int(serial_match.group(2))
+            base_port = 5554 if serial_match.group(1).lower() == "emulator-" else 5555
+            if port < base_port or port > 65535 or (port - base_port) % 2:
+                raise ValueError(f"Invalid LDPlayer serial: {serial}")
+            serial_index = (port - base_port) // 2
+            if index is not None and index != serial_index:
+                raise ValueError(f"LDPlayer --index {index} does not match --serial {serial}")
+            idx = serial_index
         resolved_serial = serial or f"emulator-{5554 + 2 * idx}"
         return EmulatorTarget(
             emulator="ldplayer",

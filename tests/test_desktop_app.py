@@ -1,0 +1,154 @@
+"""Tk integration checks. Windows are withdrawn; no emulator operations run."""
+
+import tkinter as tk
+import unittest
+from unittest.mock import patch
+
+from desktop_app import DesktopApp
+from desktop_backend import Device, RunConfig
+
+
+class DesktopAppTests(unittest.TestCase):
+    def setUp(self):
+        self.load = patch("desktop_app.load_profiles", return_value=({}, "", ""))
+        self.save = patch("desktop_app.save_profiles")
+        self.load.start()
+        self.save.start()
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.app = DesktopApp(self.root)
+        # Tests drive scan results themselves, rather than touching emulators.
+        self.app.scanning = True
+
+    def tearDown(self):
+        for callback in self.root.tk.call("after", "info"):
+            self.root.after_cancel(callback)
+        self.root.destroy()
+        self.load.stop()
+        self.save.stop()
+
+    def test_instance_switch_remembers_each_configuration(self):
+        first = Device("Máy chính", "instance", "Pie64", "Đang mở")
+        second = Device("Máy phụ", "instance", "Pie64_1", "Đang mở")
+        for row, device in (("first", first), ("second", second)):
+            self.app.devices[row] = device
+            self.app.device_tree.insert("", "end", iid=row, text=device.name)
+        self.app.device_tree.selection_set("first")
+        self.app._select_device()
+        self.app.variables["mode"].set("replay")
+        self.app.variables["gems"].set("80")
+        self.app.skill_boss_checks["hero-5"].invoke()
+        self.app.skill_boss_checks["archer-1"].invoke()
+        self.app.skill_enabled_checks["hero-9"].invoke()
+        self.app.boss_altar_check.invoke()
+        self.app.device_tree.selection_set("second")
+        self.app._select_device()
+        self.assertEqual(self.app.variables["mode"].get(), "wave")
+        self.assertFalse(any(variable.get() for variable in self.app.skill_boss.values()))
+        self.assertTrue(self.app.skill_enabled["hero-9"].get())
+        self.assertFalse(self.app.variables["boss_altar_skill"].get())
+        self.app.variables["mode"].set("skip20")
+        self.app.device_tree.selection_set("first")
+        self.app._select_device()
+        self.assertEqual(self.app.variables["mode"].get(), "replay")
+        self.assertEqual(self.app.variables["gems"].get(), "80")
+        self.assertEqual(self.app._config().boss_skills, "hero-5,archer-1")
+        self.assertEqual(self.app._config().disabled_skills, "hero-9")
+        self.assertTrue(self.app._config().boss_altar_skill)
+        self.assertTrue(self.app.variables["preview"].get())
+
+    def test_boss_controls_can_enable_altar_without_reserving_skill(self):
+        self.app.boss_altar_check.invoke()
+        arguments = self.app._config().arguments()
+        self.assertIn("--boss-altar-skill", arguments)
+        self.assertNotIn("--boss-skill", arguments)
+        self.app.skill_boss_checks["archer-1"].invoke()
+        self.assertEqual(self.app._config().boss_skills, "archer-1")
+        self.app.skill_boss_checks["archer-1"].invoke()
+        self.assertNotIn("--boss-skills", self.app._config().arguments())
+
+    def test_multiple_boss_checkboxes_and_disabled_skill_are_independent(self):
+        for slot in ("hero-1", "hero-5", "archer-2", "smith"):
+            self.app.skill_boss_checks[slot].invoke()
+        self.app.skill_enabled_checks["hero-5"].invoke()
+        self.assertTrue(self.app.skill_boss_checks["hero-5"].instate(["disabled"]))
+        config = self.app._config()
+        self.assertEqual(set(config.boss_skills.split(",")), {"hero-1", "hero-5", "archer-2", "smith"})
+        self.assertEqual(config.disabled_skills, "hero-5")
+        self.app.skill_enabled_checks["hero-5"].invoke()
+        self.assertFalse(self.app.skill_boss_checks["hero-5"].instate(["disabled"]))
+        self.assertTrue(self.app.skill_boss["hero-5"].get())
+
+    def test_old_single_boss_selection_loads_as_checkbox_and_can_be_cleared(self):
+        self.app._load(RunConfig(boss_skill="hero-8"))
+        self.assertTrue(self.app.skill_boss["hero-8"].get())
+        self.app.skill_boss_checks["hero-8"].invoke()
+        config = self.app._config()
+        self.assertEqual(config.boss_skill, "")
+        self.assertEqual(config.boss_skills, "")
+        self.assertNotIn("--boss-skill", config.arguments())
+
+    def test_manual_selection_still_opens_connection_tab(self):
+        self.app._manual()
+        self.assertEqual(self.app.notebook.select(), str(self.app.connection_tab))
+
+    def test_upgrade_controls_follow_the_selected_operation(self):
+        self.app.upgrade_choice.set("Nâng Hero")
+        self.app._upgrade_changed()
+        self.assertFalse(self.app.slot_input.instate(["disabled"]))
+        self.app.upgrade_choice.set("Nâng Tháp")
+        self.app._upgrade_changed()
+        self.assertTrue(self.app.slot_input.instate(["disabled"]))
+        self.assertFalse(self.app.gems_input.instate(["disabled"]))
+        self.app.upgrade_choice.set("Không nâng cấp")
+        self.app._upgrade_changed()
+        self.assertTrue(self.app.gems_input.instate(["disabled"]))
+
+    def test_invalid_configuration_cannot_spawn_worker(self):
+        self.app.variables["seconds"].set("invalid")
+        with patch("desktop_app.RunSession") as worker, patch("desktop_app.messagebox.showerror") as error:
+            self.app.start()
+        worker.assert_not_called()
+        error.assert_called_once()
+
+    def test_empty_discovery_updates_status_and_keeps_selection(self):
+        self.app._load(RunConfig(target_kind="instance", target="Pie64_1"))
+        self.app.events.put(("devices", "bluestacks", []))
+        self.app._tick()
+        self.assertEqual(self.app.variables["target"].get(), "Pie64_1")
+        self.assertIn("Chưa thấy giả lập", self.app.status.get())
+        self.assertFalse(self.app.scanning)
+
+    def test_launch_button_only_available_for_ldplayer(self):
+        self.app._tick()
+        self.assertTrue(self.app.launch_button.instate(["disabled"]))
+        self.app._load(RunConfig(emulator="ldplayer", target_kind="index", target="2"))
+        self.app._tick()
+        self.assertFalse(self.app.launch_button.instate(["disabled"]))
+
+    def test_launch_game_runs_in_background_without_starting_auto(self):
+        self.app._load(RunConfig(emulator="ldplayer", target_kind="index", target="2"))
+        self.app._tick()
+        with patch("desktop_app.Thread") as thread, patch("desktop_app.open_ldplayer_game", return_value=2) as launch, \
+                patch("desktop_app.RunSession") as auto:
+            thread.return_value.start.side_effect = lambda: thread.call_args.kwargs["target"]()
+            self.app.launch_button.invoke()
+            self.assertTrue(self.app.launching)
+            self.app._tick()
+        self.assertEqual(launch.call_args.args[0].target, "2")
+        self.assertFalse(self.app.launching)
+        auto.assert_not_called()
+
+    def test_launch_failure_restores_button_and_reports_error(self):
+        self.app._load(RunConfig(emulator="ldplayer"))
+        self.app.launching = True
+        self.app.events.put(("launch_error", self.app._config(), "Chưa cài game"))
+        with patch("desktop_app.messagebox.showerror") as error:
+            self.app._tick()
+        self.assertFalse(self.app.launching)
+        self.assertFalse(self.app.launch_button.instate(["disabled"]))
+        error.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

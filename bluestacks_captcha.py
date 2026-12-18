@@ -466,6 +466,7 @@ def watch_target(target: EmulatorTarget, duration: float, tap: bool, start_scree
             conf=target.conf,
             instance_key=target.instance if target.emulator == "bluestacks" else None,
             allow_port_refresh=(target.emulator == "bluestacks"),
+            ldconsole=target.ldconsole,
         )
         target = replace(target, serial=connected_serial)
 
