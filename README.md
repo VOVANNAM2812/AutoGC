@@ -19,10 +19,11 @@ Chạy `./create_shortcut.ps1` trong PowerShell để tạo lối tắt **AutuGC
 1. Chọn **BlueStacks 5** hoặc **LDPlayer 9**, bấm **Quét giả lập**, rồi chọn instance bên trái. Quét chỉ đọc danh sách/config/cửa sổ, không gửi thao tác vào game. Nếu không thấy giả lập, mở tab **Kết nối nâng cao** để chọn tên instance, chỉ số hoặc serial và đường dẫn ADB/config/ldconsole. LDPlayer mặc định tìm console ở `D:\LDPlayer\LDPlayer9\ldconsole.exe`; chọn đường dẫn khác nếu cần.
    Với **LDPlayer 9**, bấm **Mở LDPlayer & vào game** bên dưới nút Quét giả lập để mở instance đang chọn, chờ Android/ADB sẵn sàng rồi mở Grow Castle. Nếu instance đã mở thì dùng ngay, không khởi động lại. **Tự chọn cửa sổ** dùng instance **0**; khi có nhiều instance, chọn rõ chỉ số hoặc serial dạng `emulator-5554`. Game phải được cài sẵn trên instance đó. Tiến trình hiện trong nhật ký; nút **Bắt đầu** chạy auto riêng sau khi game tải xong. Đóng ứng dụng sẽ hủy phần chờ mở game, giữ LDPlayer đã mở. Nút mở game chỉ bật khi chọn LDPlayer và không mở game lại trên instance đang có phiên auto.
 2. Chọn **Wave**, **Replay 100%** hoặc **Skip 10/20/30**; bật/tắt quảng cáo, CAPTCHA và độ trễ thao tác. Chỉ chọn **một** kiểu nâng cấp Hero hoặc Tháp. Ô Hero được đánh số 1–12; để trống số cấp/đợt để dùng mặc định của phần tự động.
+   Checkbox **Replay khi thua > 3 lần liên tiếp** nằm ngay dưới các nút chế độ: bật để chuyển Wave/Skip sang Replay từ **lần thua thứ 4**. Thắng một trận sẽ reset bộ đếm; mỗi trận thua chỉ tính một lần dù thấy HP bằng 0 và bảng **DEFEAT** qua nhiều khung hình. Mặc định tùy chọn này tắt và được lưu riêng cho từng giả lập.
    Trong tab **Kỹ năng Boss**, mỗi **Hero 1–9**, **Town Archer 1/2** và **Smith** có hai checkbox: **Dùng** để bật/tắt skill và **Chỉ Boss** để giữ skill đến màn Boss. Có thể tích nhiều skill Boss cùng lúc. Bỏ **Dùng** sẽ tắt skill cả ở wave thường lẫn Boss; tích **Dùng** và bỏ **Chỉ Boss** để dùng bình thường. Smith vẫn chỉ hồi khi HP dưới 50%. Bật **Dùng Altar skill khi gặp Boss** để bấm Altar một lần khi Boss xuất hiện. Các lựa chọn được lưu riêng cho từng giả lập; cấu hình một skill Boss cũ được nạp vào checkbox tương ứng.
 3. **Chạy thử (không bấm)** được bật mặc định cho cấu hình mới. Bấm **Bắt đầu** để quan sát hành động dự kiến. Bỏ chọn Chạy thử để gửi thao tác thật. Thời gian `0` chạy liên tục; nhập số giây dương để tự dừng.
 4. Theo dõi bảng **Phiên làm việc** và **Nhật ký hoạt động**. Chọn một hàng rồi bấm **Dừng phiên chọn**, hoặc **Dừng tất cả**. Có thể chọn instance khác và bắt đầu phiên riêng; khi chạy nhiều phiên, cần chọn rõ từng instance. Cấu hình của mỗi instance được lưu riêng trong `desktop_settings.json`, được nhớ khi chuyển instance, bắt đầu hoặc đóng ứng dụng; **Lưu cấu hình / Ctrl+S** lưu ngay.
-5. Nhật ký đầy đủ của từng phiên nằm trong `logs/desktop-*.log`; nút **Mở nhật ký** mở thư mục chứa chúng. Chọn **Chỉ phiên chọn** để lọc nhật ký trên màn hình. Giao diện giữ tối đa 2.500 dòng gần nhất.
+5. Nút **Mở nhật ký** mở thư mục chứa `logs/desktop-*.log`. Tiến trình nâng Tháp chỉ hiện trên giao diện, không ghi vào tệp nhật ký phiên. Chọn **Chỉ phiên chọn** để lọc nhật ký trên màn hình. Giao diện giữ tối đa 2.500 dòng gần nhất.
 
 **Dừng** yêu cầu tiến trình auto thoát và giải phóng tài nguyên như khi nhấn Ctrl+C. Nếu sau 8 giây tác vụ chưa phản hồi, giao diện kết thúc cây tiến trình của phiên đó. Đóng ứng dụng khi còn phiên chạy sẽ hỏi để dừng các phiên trước khi thoát. Không có chức năng tạm dừng/tiếp tục giữa chừng trong bản này. Các yêu cầu về ADB và độ phân giải giả lập ở mục 1 vẫn áp dụng. Khi dùng `Tự chọn cửa sổ`, cách chọn thiết bị giữ nguyên theo CLI; hãy chọn instance cụ thể khi có nhiều cửa sổ.
 
@@ -105,7 +106,7 @@ Mở một cửa sổ PowerShell riêng cho mỗi giả lập cần chạy và c
 
 Nếu bạn dùng bản BlueStacks 5 di động không ghi Registry, có thể chỉ định trực tiếp đường dẫn bằng `--adb "D:\BlueStacks_nxt\HD-Adb.exe"` và `--conf "D:\BlueStacks_nxt\bluestacks.conf"`.
 
-Chỉ `--tap` mới gửi thao tác bấm. Mỗi instance có khóa phiên riêng (`.autoplay-*.lock`) và nhật ký nâng cấp riêng (`.hero-slot-upgrade-*.json`, `.hero-upgrade-*.json` hoặc `.tower-upgrade-*.json`) theo tên instance nên nhiều phiên chạy song song không xung đột nhau, kể cả khi BlueStacks đổi cổng ADB động sau lần khởi động lại. Trước mỗi cú bấm, tool xác nhận Grow Castle đang là ứng dụng hiển thị trên thiết bị đó. Dùng `Ctrl+C` để dừng hoặc thêm `--seconds 60` để giới hạn thời gian chạy.
+Chỉ `--tap` mới gửi thao tác bấm. Mỗi instance có khóa phiên riêng (`.autoplay-*.lock`) để tránh chạy trùng, kể cả khi BlueStacks đổi cổng ADB động sau lần khởi động lại. Chỉ tính năng nâng Hero lưu trạng thái theo instance (`.hero-slot-upgrade-*.json` hoặc `.hero-upgrade-*.json`). Trước mỗi cú bấm, tool xác nhận Grow Castle đang là ứng dụng hiển thị trên thiết bị đó. Dùng `Ctrl+C` để dừng hoặc thêm `--seconds 60` để giới hạn thời gian chạy.
 
 ## 4. Auto play hoạt động thế nào
 
@@ -116,7 +117,7 @@ Chỉ `--tap` mới gửi thao tác bấm. Mỗi instance có khóa phiên riên
 | Rương **Mimic** | Ở mọi chế độ auto (`wave`, `replay`, màn thường, màn Boss hay màn chính), khi thấy rương **Mimic** mở miệng có bàn tay chỉ vào trên sân, tool ưu tiên bấm trực tiếp vào rương để nhận thưởng ngay. |
 | Hộp **Wave Skip** | Mặc định bấm **X** để đóng hộp và tiếp tục đánh. Khi bật `--skip [10\|20\|30]` (mặc định `30` nếu không truyền số, hoặc `--mode skip` / `skip10` / `skip20` / `skip30`), tool ưu tiên nhận diện mốc đã chọn và bấm ngay khi xác nhận đủ **kim cương trắng** và đúng nút **10 / 20 / 30 WAVES**; nếu xác nhận chưa đủ thì bấm **X**. Nếu chưa đọc được kim cương hoặc chưa nhận diện được nút, tool ghi lý do và tiếp tục quan sát; hộp có thể tự hết giờ trước khi nhận diện được. |
 | **Victory** | Tool chờ về màn chính, ưu tiên hộp thưởng vàng nếu đã bật tự xem quảng cáo, rồi tiếp tục theo chế độ hiện tại. |
-| HP lâu đài về **0** | Tool nhận diện số 0 cùng thanh HP cạn, chuyển từ wave sang Replay và giữ Replay đến khi kết thúc phiên chạy. |
+| HP lâu đài về **0** hoặc bảng **DEFEAT** | Khi bật **Replay khi thua > 3 lần liên tiếp**, tool đếm mỗi trận thua một lần và chuyển Wave/Skip sang Replay ở lần thua thứ 4. Thắng sẽ reset bộ đếm; khi bỏ checkbox, tool tiếp tục chế độ Wave/Skip đã chọn. |
 | **CAPTCHA** | Tool tạm dừng đánh. Nếu bật `--auto-captcha`, tool thử chọn một lần. Khi cần giải tay, auto play chờ bạn xử lý rồi tiếp tục. |
 | Màn hình chưa nhận diện | Tool chờ. Nếu đang có hộp thoại lạ, hãy tự xử lý để game quay lại màn đã biết. |
 
@@ -168,6 +169,14 @@ Chọn ô có Hero đã gắn. Sau khi kết thúc trận ở chế độ Wave (
 2. Tool đọc cấp hiện tại và giá kim cương trên nút **LV UP** (`💎 1`, `2` hoặc `3` kim cương) tại `(896, 470)`. Sau khi nâng 10 cấp và thanh **`LV UP +10`** bật lên ở phía dưới, nếu số kim cương trắng còn lại đủ cho nút **LV UP +10** (`💎 10`, `20`...) và số cấp cần nâng còn từ `10` trở lên thì tool tự động bấm **LV UP +10** `(405, 628)` để tiết kiệm thời gian; khi kim cương trắng còn ít hơn giá `+10` thì tự quay về bấm **LV UP** đơn cho đến hết kim cương trắng.
 3. Sau mỗi lần bấm (`+1` hoặc `+10`), tool xác nhận cấp tăng đúng tương ứng và số kim cương trắng giảm đúng giá vừa đọc. Đợt nâng kết thúc khi đủ số cấp mục tiêu (`max(50, mốc kim cương)`, hoặc tùy chỉnh bằng `--upgrade-levels`), hoặc dừng sớm ngay khi số kim cương trắng còn lại nhỏ hơn giá nâng tiếp theo để **không bao giờ trừ lẹm vào phần kim cương cam (`+500`)**.
 4. Tool bấm nút **X** `(994, 160)` để đóng bảng thông tin Hero/Tháp, bấm tiếp nút **X** `(1247, 76)` để đóng danh sách Hero/Tháp bên phải (khôi phục lại giao diện ô Hero nếu vừa nâng Tháp), rồi tiếp tục đánh theo chế độ đang chọn. Nếu có cú bấm bị hụt nhịp hoặc gặp bất kỳ lỗi đọc số liệu nào giữa chừng, tool tự động thử bấm lại hoặc đóng toàn bộ bảng nâng cấp để thoát ra màn chính và tiếp tục đi wave theo chế độ đã chọn (không bị kẹt lại trong bảng nâng cấp).
+
+Tool chỉ giữ trạng thái nâng Tháp trong bộ nhớ của phiên đang chạy. Khi chạy lại, tool đọc cấp và kim cương trên màn hình, bỏ qua các tệp `.tower-upgrade-*` cũ và không tạo bản sao lịch sử.
+
+Khi bật nâng Tháp, tool đọc số kim cương trắng trong lúc chờ quảng cáo sau trận thắng. Sau khi xử lý quảng cáo, nếu số dư hoặc vị trí ô tháp chưa rõ, tool chờ tối đa 2,5 giây để kiểm tra trước khi vào Wave hoặc Replay. Nếu vẫn chưa đọc được, tool hiện `Tower Home reading not verified`, tiếp tục đánh và kiểm tra lại sau trận tiếp theo.
+
+Nếu cấp và số dư chưa đổi sau khi bấm nâng, tool chờ thêm ít nhất 0,85 giây kể từ lần đầu thấy cả hai số vẫn giữ nguyên. Tool chỉ thử lại khi xác nhận đúng mức nâng và giá cũ, tối đa 3 lần. Nếu game cập nhật chậm trong lúc kiểm tra lại, tool vẫn đối chiếu với lần bấm trước.
+
+Khi dừng phiên và đổi sang ô Hero khác lúc đợt nâng cũ chưa xong, tool lưu bản sao nhật ký cũ dưới tên `*.previous-<id>.json`, đóng bảng Hero cũ rồi về màn chính trước khi mở ô mới. Đợt nâng mới đọc lại cấp, giá và số dư kim cương; lệnh nâng chưa xác nhận của ô cũ được giữ trong bản sao. Cơ chế này áp dụng cho cả `--hero-slot` và `--upgrade-hero hero-N`. Khi bắt đầu nâng Hero mà có sẵn một bảng chi tiết chưa xác định được ô, tool cũng đóng bảng đó để chọn lại từ màn chính.
 
 ### Quảng cáo thưởng vàng
 
@@ -249,12 +258,15 @@ Nếu vẫn muốn chạy trên LDPlayer 9, thêm `--emulator ldplayer` hoặc t
 
 Khi chạy autoplay với **LDPlayer và `--tap`** (kể cả từ giao diện Windows), tool tự khởi động lại đúng instance nếu lệnh ADB bị timeout/lỗi hoặc thiết bị mất kết nối. Nếu quảng cáo chưa trở lại game sau **100 giây**, tool cũng khởi động lại instance đó. Tool chờ Android khởi động xong, mở lại **Grow Castle**, rồi tiếp tục chế độ đã chọn. Nếu LDPlayer bị treo không chịu đóng, tool kết thúc các tiến trình của đúng instance đó trước khi mở lại. Nhật ký có dòng `LDPlayer recovery` để theo dõi tiến trình phục hồi. Thời gian phục hồi vẫn tính vào `--seconds`; có thể dừng bằng Ctrl+C hoặc nút Dừng trong giao diện.
 
+Nếu ảnh PNG do ADB trả về bị thiếu dữ liệu (`image file is truncated`) hoặc không giải mã được, tool bỏ ảnh lỗi và chụp lại ngay. Một ảnh hợp lệ sẽ đặt lại bộ đếm của phiên. Khi gặp **5 ảnh lỗi liên tiếp**, phiên LDPlayer đang chạy thao tác thật sẽ khởi động lại đúng instance, mở Grow Castle và tiếp tục chạy. Chế độ chạy thử không khởi động lại giả lập.
+
 ## 6. Tổng hợp nhanh các cờ dòng lệnh (`autoplay.py`)
 
 | Nhóm | Cờ | Mặc định | Tác dụng ngắn gọn |
 | --- | --- | --- | --- |
 | **Chế độ chạy** | `--tap` | Tắt (`PREVIEW`) | Gửi thao tác bấm thật vào giả lập. |
 | | `--mode {wave,replay,skip,skip10,skip20,skip30}` | `wave` | Chọn chế độ: đi `wave` mới, đánh lại `replay` 100%, hoặc đi wave kèm `skip` (`30` / `10` / `20`). |
+| | `--auto-replay-on-loss` / `--no-auto-replay-on-loss` | Tắt | Chuyển Wave/Skip sang Replay sau hơn 3 trận thua liên tiếp (từ lần thứ 4). |
 | | `--skip [{10,20,30}]` | Tắt (`30` nếu bật không số) | Chọn mốc **10**, **20** hoặc **30 WAVES** ở hộp Wave Skip khi kim cương trắng `>=` mốc đã chọn. |
 | | `--seconds N` | `0` (vô hạn) | Giới hạn thời gian chạy `N` giây rồi tự dừng. |
 | | `--battle-stream` / `--no-battle-stream` | BlueStacks bật, LDPlayer tắt | Bật hoặc tắt luồng ảnh RGB liên tục trong trận. |

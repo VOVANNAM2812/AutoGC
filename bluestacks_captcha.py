@@ -2,7 +2,6 @@
 
 import argparse
 from dataclasses import replace
-from io import BytesIO
 from pathlib import Path
 from queue import Empty, Full, Queue
 import random
@@ -31,7 +30,9 @@ from captcha import (
 )
 from emulator import (
     EmulatorTarget,
+    ScreenshotFailure,
     adb_run,
+    capture_adb_png,
     enable_dpi_awareness,
     ensure_adb_connected,
     foreground_activity,
@@ -85,9 +86,7 @@ def game_frame(adb, serial):
     if not foreground_activity(adb, serial):
         raise RuntimeError("Grow Castle must be the foreground app on the selected ADB device.")
 
-    screenshot = adb_run(adb, serial, "exec-out", "screencap", "-p")
-    with Image.open(BytesIO(screenshot)) as screen:
-        return screen.convert("RGB")
+    return capture_adb_png(adb, serial, adb_run, on_retry=print).convert("RGB")
 
 
 def matching_game_frame(adb, serial, captured_board):
@@ -473,10 +472,14 @@ def watch_target(target: EmulatorTarget, duration: float, tap: bool, start_scree
     if start_screen is not None and (not duration or duration >= 9):
         try:
             return solve_from_adb(target.adb, target.serial, start_screen)
+        except ScreenshotFailure:
+            raise
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as adb_exc:
             # If the START button is still visible, fall back to direct window capture.
             try:
                 still_ready = start_screen(game_frame(target.adb, target.serial))
+            except ScreenshotFailure:
+                raise
             except (OSError, RuntimeError, subprocess.SubprocessError):
                 still_ready = False
             if not still_ready:

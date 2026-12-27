@@ -31,6 +31,7 @@ class RunConfig:
     target_kind: str = "auto"
     target: str = ""
     mode: str = "wave"
+    auto_replay_on_loss: bool = False
     preview: bool = True
     seconds: str = "0"
     ads: bool = True
@@ -62,6 +63,7 @@ class RunConfig:
             raise ValueError("Chế độ chạy không hợp lệ.")
         seconds = self._number(self.seconds, "Thời gian chạy", minimum=0)
         args = ["--emulator", self.emulator, "--mode", self.mode, "--seconds", str(seconds)]
+        args.append("--auto-replay-on-loss" if self.auto_replay_on_loss else "--no-auto-replay-on-loss")
         if self.target_kind != "auto":
             value = self.target.strip()
             if not value:
@@ -213,6 +215,16 @@ def python_executable():
     return str(console if executable.name.lower() == "pythonw.exe" and console.is_file() else executable)
 
 
+def _tower_event(line):
+    """Identify timestamped tower progress and taps in the worker output."""
+    message = line.partition("s  ")[2]
+    if message.startswith("Tower "):
+        return True
+    action = message.removeprefix("TAP ").removeprefix("PREVIEW ")
+    return action.startswith(("upgrade Tower ", "show castle layers ", "open Castle tower ",
+                              "close Tower panel ", "close Castles menu ", "restore hero slots "))
+
+
 class RunSession:
     """Own exactly one worker. Threads publish events; only Tk reads/mutates UI."""
 
@@ -254,7 +266,8 @@ class RunSession:
             for line in self.process.stdout:
                 line = line.rstrip("\r\n")
                 try:
-                    if not self._log_failed:
+                    live_only = self.config.upgrade == "tower" and _tower_event(line)
+                    if not self._log_failed and not live_only:
                         self._log.write(line + "\n")
                 except OSError as exc:
                     self._log_failed = True

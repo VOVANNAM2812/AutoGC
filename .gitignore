@@ -10,6 +10,11 @@ __pycache__/
 /logs/desktop-*.log
 /.autoplay-*.lock
 
+# Legacy tower files from older versions
+/.tower-upgrade-*.json
+/.tower-upgrade-*.lock
+/.tower-upgrade-*.tmp
+
 # Per-instance Hero upgrade state
 /.hero-upgrade-*.json
 /.hero-upgrade-*.lock

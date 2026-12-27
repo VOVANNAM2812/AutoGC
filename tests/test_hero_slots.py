@@ -39,6 +39,14 @@ class HeroSlotsTest(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.make_upgrade(value)
 
+    def test_unknown_open_hero_panel_is_closed_before_any_purchase(self):
+        upgrade = self.make_upgrade(12)
+        panel = screen("tower", gems=100, level=20, cost=1, bulk_cost=10)
+        upgrade.feed(0, panel)
+        action = upgrade.feed(0.2, panel)[1]
+        self.assertEqual(action.point, DETAIL_CLOSE)
+        self.assertIsNone(action.charge)
+
     def test_bulk_upgrade_records_selected_slot_and_confirms(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "journal.json"
@@ -62,7 +70,7 @@ class HeroSlotsTest(unittest.TestCase):
             self.assertEqual(recovered.batch.confirmed, 10)
             self.assertIn("+10", next_action.name)
 
-    def test_journal_blocks_switching_while_batch_is_unfinished(self):
+    def test_switching_unfinished_batch_closes_old_menu_before_opening_new_slot(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "journal.json"
             for old_slot in (None, 7):
@@ -70,8 +78,23 @@ class HeroSlotsTest(unittest.TestCase):
                 path.write_text(json.dumps(data.__dict__))
                 slot = old_slot or 3
                 self.assertTrue(self.make_upgrade(slot, path).recovered_pending)
-                with self.assertRaisesRegex(ValueError, f"--hero-slot {slot}"):
-                    self.make_upgrade(12, path)
+                saved = path.read_bytes()
+                switched = self.make_upgrade(12, path)
+                self.assertTrue(switched.switching_slot)
+                self.assertIsNone(switched.batch.pending_cost)
+                self.assertTrue(any(backup.read_bytes() == saved for backup in Path(tmp).glob("journal.previous-*.json")))
+                panel = screen("tower", gems=50, level=10, cost=1)
+                switched.feed(0, panel)
+                self.assertEqual(switched.feed(0.2, panel)[1].point, DETAIL_CLOSE)
+                listing = screen("castles")
+                switched.feed(0.4, listing)
+                self.assertEqual(switched.feed(0.6, listing)[1].point, LIST_CLOSE)
+                home = screen("home", gems=50, layout="hero")
+                switched.feed(0.8, home)
+                switched.feed(1.0, home)
+                self.assertIsNone(switched.batch)
+                switched.feed(1.2, home)
+                self.assertEqual(switched.feed(1.4, home)[1].point, HERO_SLOTS[11])
             path.write_text(json.dumps(Batch(50, 10, False, done=True, closed=True, hero_slot=7).__dict__))
             self.assertEqual(self.make_upgrade(12, path).hero_slot, 12)
 
@@ -82,8 +105,27 @@ class HeroSlotsTest(unittest.TestCase):
             del data["hero_slot"]
             path.write_text(json.dumps(data))
             self.assertTrue(self.make_upgrade(3, path).recovered_pending)
-            with self.assertRaisesRegex(ValueError, "--hero-slot 3"):
-                self.make_upgrade(1, path)
+            switched = self.make_upgrade(1, path)
+            self.assertTrue(switched.switching_slot)
+            self.assertEqual(switched.batch.hero_slot, 1)
+
+    def test_failed_tower_upgrade_closes_menus_then_autoplay_resumes(self):
+        upgrade = TowerUpgrade(lambda *args: None)
+        panel = screen("tower", gems=60, level=10)  # Price cannot be verified.
+        upgrade.feed(0, panel)
+        upgrade.feed(0.2, panel)
+        self.assertEqual(upgrade.feed(5.0, panel)[1].point, DETAIL_CLOSE)
+        listing = screen("castles")
+        upgrade.feed(5.2, listing)
+        self.assertEqual(upgrade.feed(5.4, listing)[1].point, LIST_CLOSE)
+        home = screen("home", gems=60, layout="hero")
+        upgrade.feed(5.6, home)
+        upgrade.feed(5.8, home)
+        self.assertFalse(upgrade.active)
+        player = autoplay.Player("wave", lambda *args: None, tower=upgrade, watch_ads=False)
+        current = autoplay.Screen("home", gems=60, layout="hero")
+        self.assertIsNone(player.feed(6.0, current))
+        self.assertEqual(player.feed(6.9, current).name, "start next Battle")
 
     def test_opening_empty_slot_times_out_and_closes_list(self):
         upgrade = self.make_upgrade(1)

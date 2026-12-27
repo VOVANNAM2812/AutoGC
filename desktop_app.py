@@ -57,13 +57,15 @@ class DesktopApp:
         self.sessions = {}
         self.rows = {}
         self.devices = {}
-        self.logs = deque(maxlen=2500)
+        self.all_logs = deque(maxlen=2500)
+        self.session_logs = {None: deque(maxlen=2500)}
         self.closing = False
         self.scanning = False
         self.launching = False
         self.launch_cancel = Event()
         self.follow = tk.BooleanVar(value=True)
-        self.log_filter = tk.BooleanVar(value=False)
+        self.log_filter = tk.BooleanVar(value=True)
+        self.log_heading = tk.StringVar(value="Nhật ký hoạt động · Ứng dụng")
         self._styles()
         self._build()
         self._load(config)
@@ -193,6 +195,9 @@ class DesktopApp:
         for index, (code, name) in enumerate(MODES.items()):
             ttk.Radiobutton(buttons, text=name, variable=self.variables["mode"], value=code).grid(
                 row=index // 2, column=index % 2, sticky="w", padx=(0, 15))
+        self.auto_replay_check = ttk.Checkbutton(
+            modes, text="Replay khi thua > 3 lần liên tiếp", variable=self.variables["auto_replay_on_loss"])
+        self.auto_replay_check.pack(anchor="w", pady=(4, 0))
         features = ttk.Frame(general)
         features.grid(row=0, column=1, sticky="nw", padx=(22, 0))
         ttk.Label(features, text="02  Tính năng tự động", style="Title.TLabel").pack(anchor="w", pady=(0, 6))
@@ -302,7 +307,7 @@ class DesktopApp:
         self.session_tree.bind("<<TreeviewSelect>>", self._session_selected)
         log_head = tk.Frame(body, bg=BG)
         log_head.grid(row=4, column=0, sticky="ew", pady=(12, 6))
-        tk.Label(log_head, text="Nhật ký hoạt động", bg=BG, fg=INK, font=("Segoe UI", 11, "bold")).pack(side="left")
+        tk.Label(log_head, textvariable=self.log_heading, bg=BG, fg=INK, font=("Segoe UI", 11, "bold")).pack(side="left")
         ttk.Checkbutton(log_head, text="Chỉ phiên chọn", variable=self.log_filter, command=self._render_log).pack(side="right")
         ttk.Checkbutton(log_head, text="Cuộn tự động", variable=self.follow).pack(side="right", padx=10)
         log_frame = tk.Frame(body, bg="#101b2e")
@@ -398,6 +403,15 @@ class DesktopApp:
                            adb=old.adb, conf=old.conf, ldconsole=old.ldconsole)
         self._load(self.profiles.get(config.key, config))
         self.status.set(f"Đã chọn {device.name} · {device.state}")
+        matching = [s for s in self.sessions.values() if s.key == config.key]
+        matched = next((s for s in reversed(matching) if s.running), matching[-1] if matching else None)
+        if matched is not None and str(matched.process.pid) in self.rows:
+            row = str(matched.process.pid)
+            self.session_tree.selection_set(row)
+            self.session_tree.see(row)
+        else:
+            self.session_tree.selection_remove(*self.session_tree.selection())
+        self._render_log()
 
     def _manual(self):
         old = self._remember()
@@ -479,10 +493,12 @@ class DesktopApp:
         self.sessions[session.process.pid] = session
         row = str(session.process.pid)
         self.rows[row] = session
+        self.session_logs.setdefault(session.process.pid, deque(maxlen=2500))
         self.session_tree.insert("", "end", iid=row, values=(config.target or "Tự chọn", MODES[config.mode],
                                                             "Chạy thử" if config.preview else "Đang chạy", "00:00:00"))
         self.session_tree.selection_set(row)
         self.session_tree.see(row)
+        self._render_log()
         self._log(f"Bắt đầu {'chạy thử' if config.preview else 'thao tác thật'} · {MODES[config.mode]} · Nhật ký: {session.log_path.name}", session)
         self.status.set("Chạy thử: chỉ quan sát, không bấm." if config.preview else "Đang gửi thao tác đến giả lập đã chọn.")
         try:
@@ -513,7 +529,10 @@ class DesktopApp:
     def _log(self, message, session=None):
         label = session.config.target or "Tự chọn" if session else "Ứng dụng"
         line = f"{datetime.now():%H:%M:%S}  [{label}] {message}"
-        self.logs.append((session, line))
+        self.all_logs.append(line)
+        key = session.process.pid if session else None
+        bucket = self.session_logs.setdefault(key, deque(maxlen=2500))
+        bucket.append(line)
         if not self.log_filter.get() or session is self._selected_session():
             self.log_text.configure(state="normal")
             self.log_text.insert("end", line + "\n")
@@ -526,10 +545,17 @@ class DesktopApp:
 
     def _render_log(self):
         selected = self._selected_session()
+        if self.log_filter.get():
+            lines = self.session_logs.get(selected.process.pid if selected else None, ())
+            label = (selected.config.target or "Tự chọn") if selected else "Ứng dụng"
+            self.log_heading.set(f"Nhật ký hoạt động · {label}")
+        else:
+            lines = self.all_logs
+            self.log_heading.set("Nhật ký hoạt động · Tất cả phiên")
         self.log_text.configure(state="normal")
         self.log_text.delete("1.0", "end")
-        self.log_text.insert("end", "\n".join(line for session, line in self.logs
-                                               if not self.log_filter.get() or session is selected) + "\n")
+        if lines:
+            self.log_text.insert("end", "\n".join(lines) + "\n")
         self.log_text.configure(state="disabled")
         if self.follow.get():
             self.log_text.see("end")

@@ -5,7 +5,6 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
 from dataclasses import dataclass, replace
-from io import BytesIO
 from hashlib import sha256
 from pathlib import Path
 from queue import Empty, Queue
@@ -26,6 +25,7 @@ from captcha import VIEWPORT
 from emulator import (
     AD_OVERLAY_PACKAGES,
     adb_run,
+    capture_adb_png,
     ensure_adb_connected,
     foreground_activity,
     foreground_window,
@@ -35,7 +35,7 @@ from emulator import (
     resolve_target,
 )
 from hero_upgrade import HOME_READING_SECONDS, MINIMUM_GEMS, HeroUpgrade, HeroVision
-from ldplayer_recovery import check_ad_timeout, is_ldplayer_failure, restart_ldplayer
+from ldplayer_recovery import check_inactivity_timeout, is_ldplayer_failure, restart_ldplayer
 from tower_upgrade import (
     Action,
     DEFAULT_HERO_SLOT,
@@ -68,6 +68,7 @@ TEMPLATES = {
     "skip_title": ((475, 242, 797, 294), 16),
     "skip_close": ((866, 194, 911, 238), 17),
     "victory": ((457, 232, 827, 310), 18),
+    "defeat": ((457, 232, 827, 310), 18),
     "processing": ((466, 260, 831, 311), 20),
     "captcha": ((407, 91, 867, 129), 16),
     "captcha_start": ((847, 536, 1003, 623), 14),
@@ -664,6 +665,8 @@ class Vision:
             return Screen("processing")
         if self.matches(rgb, "victory"):
             return Screen("victory")
+        if any(self.matches(rgb, "defeat", dy) for dy in (0, -1, 1, -2, 2, -3, 3)):
+            return Screen("defeat")
         if self.hero_vision is not None and (hero_panel := self.hero_vision.panel(rgb)):
             return Screen(**hero_panel)
         panel = self.tower.panel(rgb) if self.tower is not None else None
@@ -786,6 +789,7 @@ class Player:
         disabled_skills=(),
         boss_altar_skill=False,
         hero_upgrade=None,
+        auto_replay_on_loss=False,
     ):
         if mode in {"skip", "skip10", "skip20", "skip30"}:
             mode_tier = SKIP_GEM_THRESHOLD if mode == "skip" else int(mode[4:])
@@ -801,6 +805,9 @@ class Player:
         else:
             raise ValueError(f"Unsupported Wave Skip tier: {skip_waves!r} (choose 10, 20, or 30)")
         self.mode = mode
+        self.auto_replay_on_loss = auto_replay_on_loss
+        self.consecutive_losses = 0
+        self.defeat_counted = False
         self.skip_waves = skip_tier
         self.humanize = humanize
         self.rng = rng if rng is not None else random.SystemRandom()
@@ -1002,14 +1009,24 @@ class Player:
                 return None
             self.report(time, "Game screen restored: resumed")
             self.paused = False
-        if name == "defeat" and self.mode == "wave":
-            self.mode = "replay"
-            self.report(time, "Castle HP reached zero: switched to Replay")
+        if (name == "defeat" and self.mode == "wave" and self.auto_replay_on_loss
+                and not self.defeat_counted):
+            self.defeat_counted = True
+            self.consecutive_losses += 1
+            self.report(time, f"Wave defeat {self.consecutive_losses}/4")
+            if self.consecutive_losses > 3:
+                self.mode = "replay"
+                self.wave_hero_wait_pending = False
+                self.report(time, "More than 3 consecutive Wave defeats: switched to Replay")
         if name == "victory":
+            self.consecutive_losses = 0
+            self.defeat_counted = True
             self.skills_used.clear()
             self.boss_altar_used = False
             self.after_victory = self.watch_ads
         elif name == "battle":
+            if age >= 0.45:
+                self.defeat_counted = False
             self.after_victory = False
             if self.mode == "wave" and (
                 self.hero_upgrade is not None
@@ -1023,11 +1040,15 @@ class Player:
         if name in {"home", "gold"} and screen.mimic is not None and age >= self.menu_delay:
             if action := self.collect_mimic(time, screen.mimic):
                 return action
+        upgrading_tower = self.tower is not None and self.tower.target == "tower"
         if name == "home" and self.after_victory:
             if age < self.victory_wait:
+                # Sample the balance during the ad wait without opening a menu.
+                if upgrading_tower and not self.tower.active:
+                    self.tower.feed(time, screen, allow_start=False)
                 return None
             self.after_victory = False
-        if name == "gold" and not self.skip_offer:
+        if name == "gold" and not self.skip_offer and not (upgrading_tower and self.tower.active):
             if age < self.menu_delay:
                 return None
             self.after_victory = False
@@ -1045,12 +1066,16 @@ class Player:
             if age < WAVE_HERO_HOME_WAIT:
                 return None
             self.wave_hero_wait_pending = False
-        if self.tower is not None and name in {"home", "tower", "castles", "unknown"}:
+        # A handled GET offer still leaves the tower controls available.
+        tower_screen = replace(screen, name="home") if upgrading_tower and name == "gold" else screen
+        if self.tower is not None and tower_screen.name in {"home", "tower", "castles", "unknown"}:
+            if upgrading_tower and tower_screen.name == "home" and self.acted and not self.tower.active:
+                return None  # Battle or Replay already requested on this screen.
             try:
-                handled, action = self.tower.feed(time, screen)
+                handled, action = self.tower.feed(time, tower_screen)
             except RuntimeError as exc:
                 try:
-                    handled, action = self.tower._abort_to_home(time, name, screen.layout, str(exc))
+                    handled, action = self.tower._abort_to_home(time, tower_screen.name, screen.layout, str(exc))
                 except RuntimeError:
                     self.report(time, f"{exc} Exiting upgrade menu to resume play.")
                     self.tower = None
@@ -1145,6 +1170,7 @@ class Player:
                 self.skills_used.clear()
                 self.boss_altar_used = False
                 if self.mode == "wave":
+                    self.defeat_counted = False
                     action = Action("start next Battle", (1191, 648))
                 else:
                     action = Action("open Replay menu", (1017, 648))
@@ -1350,6 +1376,18 @@ def adb_frames(adb, serial, seconds, *, humanize=True, fast_battle=None, focus_w
     raw_supported = True
     size = None
     announced_stream = False
+
+    def retry_screenshot(message):
+        nonlocal focus, captured_at, sample
+        # The old focus check belongs to a discarded frame. Check again
+        # after receiving the replacement rather than reusing stale focus.
+        if focus is not None:
+            focus.cancel()
+            focus = None
+        captured_at = sample = monotonic()
+        if report is not None:
+            report(captured_at - start, message)
+
     while not seconds or monotonic() - start < seconds:
         sample = monotonic()
         in_battle = fast_battle is not None and fast_battle()
@@ -1382,9 +1420,7 @@ def adb_frames(adb, serial, seconds, *, humanize=True, fast_battle=None, focus_w
                 focus.cancel()
                 focus = None
         if screen is None:
-            raw = adb_run(adb, serial, "exec-out", "screencap", "-p")
-            with Image.open(BytesIO(raw)) as png:
-                screen = png.copy()
+            screen = capture_adb_png(adb, serial, adb_run, on_retry=retry_screenshot)
         size = screen.size
         yield captured_at - start, screen, focus
         interval = SKILL_CAST_INTERVAL if in_battle else ADB_FRAME_INTERVAL
@@ -1429,7 +1465,7 @@ def play(args, target, report, journal):
     while deadline is None or monotonic() < deadline:
         try:
             # Drain pending casts/window checks and close old capture/shell processes
-            # before restarting Android. The next pass rebuilds state from the journal.
+            # before restarting Android. Only Hero upgrades resume from disk.
             with (closing(SkillTapShell()) as skill_taps,
                   closing(BattleCapture(enabled=stream_enabled)) as battle_capture,
                   ThreadPoolExecutor(max_workers=1) as focus_worker,
@@ -1526,6 +1562,7 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
         disabled_skills=disabled_skills,
         boss_altar_skill=boss_altar_skill,
         hero_upgrade=hero_upgrade,
+        auto_replay_on_loss=getattr(args, "auto_replay_on_loss", False),
     )
     vision = Vision(
         True,
@@ -1572,6 +1609,23 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
     pending_cast = None
     verifying_stream_exit = False
     stream_misses = 0
+    track_ldplayer_timeout = bool(args.tap and not args.video and target.emulator == "ldplayer")
+    last_activity = (monotonic() - live_start) if track_ldplayer_timeout else 0.0
+    last_battle_thumb = None
+
+    def mark_activity():
+        nonlocal last_activity
+        if track_ldplayer_timeout:
+            last_activity = monotonic() - live_start
+
+    def check_timeout():
+        if track_ldplayer_timeout:
+            check_inactivity_timeout(
+                player,
+                monotonic() - live_start,
+                last_activity,
+                pause_inactivity=player.paused and not auto_captcha,
+            )
 
     def finish_cast():
         nonlocal pending_cast, last_cast_sent_at
@@ -1590,6 +1644,7 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
         last_cast_sent_at, finished_at, confirmed = result
         time = last_cast_sent_at - live_start
         if confirmed:
+            mark_activity()
             report(time, f"{prefix} {action.name} {point}")
         else:
             report(time, f"{action.name} tap unconfirmed; using individual ADB commands for future casts")
@@ -1619,9 +1674,9 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
             if focus is not None:
                 focus.cancel()
             battle_capture.close()
+            last_battle_thumb = None
             player.invalidate_frame(time)
-            if args.tap and not args.video and target.emulator == "ldplayer":
-                check_ad_timeout(player, monotonic() - live_start)
+            check_timeout()
             continue
         activity = None
         if args.video:
@@ -1657,7 +1712,9 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
                     # Use a native ADB screenshot for menus, overlays and CAPTCHA.
                     verifying_stream_exit = True
                     battle_capture.close()
+                    last_battle_thumb = None
                     player.invalidate_frame(time)
+                    check_timeout()
                     continue
                 stream_misses = 0
             elif verifying_stream_exit:
@@ -1673,14 +1730,25 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
         was_paused = player.paused
         previous_last_skill = player.last_skill
         action = player.feed(time, screen, ignore_skill=ignore_skill)
-        if args.tap and not args.video and target.emulator == "ldplayer":
-            check_ad_timeout(player, monotonic() - live_start)
+        if track_ldplayer_timeout:
+            if screen.name == "battle" and player.ad is None and not player.paused:
+                thumb = np.asarray(
+                    normalized.convert("L").resize((64, 36), Image.Resampling.BILINEAR),
+                    dtype=np.float32,
+                )
+                if last_battle_thumb is not None and float(np.mean(np.abs(thumb - last_battle_thumb))) >= 1.5:
+                    mark_activity()
+                last_battle_thumb = thumb
+            else:
+                last_battle_thumb = None
+        check_timeout()
         if not player.paused:
             captcha_attempts = 0
             captcha_retry_delay = CAPTCHA_RETRY_DELAY
         elif auto_captcha and screen.name == "captcha":
             waited = monotonic() - last_captcha_attempt >= captcha_retry_delay
             if not was_paused or (waited and vision.captcha_start_visible(original)):
+                mark_activity()
                 captcha_attempts += 1
                 attempt_started = monotonic()
                 last_captcha_attempt = attempt_started
@@ -1697,6 +1765,7 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
                     report(time + monotonic() - attempt_started, f"CAPTCHA attempt {label} stopped: {exc}")
                     selected = False
                 last_captcha_attempt = monotonic()
+                mark_activity()
                 elapsed = time + last_captcha_attempt - attempt_started
                 if selected == TOP_FALLBACK:
                     captcha_retry_delay = CAPTCHA_FALLBACK_WAIT
@@ -1724,6 +1793,7 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
             elif action.keyevent is not None:
                 if args.tap:
                     adb_run(target.adb, target.serial, "shell", "input", "keyevent", str(action.keyevent))
+                    mark_activity()
                 report(time, f"{prefix} {action.name}")
             else:
                 tap_logged = action.point
@@ -1731,10 +1801,12 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
                 if args.tap:
                     if action.charge is not None:
                         try:
-                            raw = adb_run(target.adb, target.serial, "exec-out", "screencap", "-p")
-                            with Image.open(BytesIO(raw)) as check:
-                                fresh = viewport(check) if check.size == original.size else None
-                                latest = vision.classify(fresh) if fresh is not None else None
+                            check = capture_adb_png(
+                                target.adb, target.serial, adb_run,
+                                on_retry=lambda message: report(monotonic() - live_start, message),
+                            )
+                            fresh = viewport(check) if check.size == original.size else None
+                            latest = vision.classify(fresh) if fresh is not None else None
                         except (OSError, subprocess.TimeoutExpired) as exc:
                             if target.emulator == "ldplayer" and is_ldplayer_failure(target, exc):
                                 raise
@@ -1786,6 +1858,7 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
                             report(time, f"Hero upgrade tap unconfirmed; checking level and white gems. {exc}")
                             continue
                         tap_logged = (x, y)
+                    mark_activity()
                 elif action.charge is not None:
                     upgrade.record_tap(action)
                 report(time, f"{prefix} {action.name} {tap_logged}")
@@ -1817,6 +1890,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--video", type=Path, help="preview decisions on a recorded MP4")
     parser.add_argument("--mode", choices=("wave", "replay", "skip", "skip10", "skip20", "skip30"), default="wave")
+    parser.add_argument("--auto-replay-on-loss", action=argparse.BooleanOptionalAction, default=False,
+                        help="switch Wave/Skip to Replay after more than 3 consecutive defeats")
     parser.add_argument("--boss-skill", choices=SKILL_SLOTS, metavar="SLOT",
                         help="reserve one skill for BOSS (archer-1, archer-2, or hero-1 to hero-9)")
     parser.add_argument("--boss-skills", nargs="+", choices=CONFIGURABLE_SKILL_SLOTS, metavar="SLOT",
@@ -1917,8 +1992,6 @@ def main():
                 journal = Path(__file__).with_name(f".hero-slot-upgrade-{device_id}.json")
             elif args.upgrade_hero is not None:
                 journal = Path(__file__).with_name(f".hero-upgrade-{device_id}.json")
-            elif args.upgrade_tower is not None:
-                journal = Path(__file__).with_name(f".tower-upgrade-{device_id}.json")
         conflict_label = f"{target.instance} ({target.serial})" if target else "device"
         with lock_journal(session_lock, f"Autoplay is already running with --tap on {conflict_label}."), lock_journal(journal):
             play(args, target, report, journal)

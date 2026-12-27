@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import json
 import random
+from shutil import copyfile
+from uuid import uuid4
 
 
 _UPGRADE_RNG = random.SystemRandom()
@@ -11,6 +13,7 @@ _UPGRADE_RNG = random.SystemRandom()
 
 GEM_THRESHOLD = 50
 UPGRADE_COUNT = 50
+HOME_READ_TIMEOUT = 2.5
 VALID_COSTS = (1, 2, 3)
 VALID_BULK_COSTS = range(10, 31)
 # Home-screen hero slots, numbered left to right and top to bottom.
@@ -23,6 +26,13 @@ LV_UP = (896, 470)
 LV_UP_10 = (405, 628)
 DETAIL_CLOSE = (994, 160)
 LIST_CLOSE = (1247, 76)
+
+
+def archive_upgrade_journal(path):
+    """Preserve unconfirmed purchases before abandoning an old selection."""
+    backup = path.with_name(f"{path.stem}.previous-{uuid4().hex}{path.suffix}")
+    copyfile(path, backup)
+    return backup
 
 
 @dataclass(frozen=True)
@@ -123,9 +133,14 @@ class TowerUpgrade:
         self.humanize = humanize
         self.rng = rng or _UPGRADE_RNG
         self.report = report
+        # A tower batch belongs to this run only, even if a legacy caller
+        # supplies an old journal. Hero slot changes still need recovery.
+        if target == "tower":
+            journal = None
         self.journal = journal
         self.batch = None
         self.recovered_pending = False
+        self.switching_slot = False
         if journal is not None and journal.exists():
             data = json.loads(journal.read_text(encoding="utf-8"))
             if data is not None:
@@ -138,11 +153,15 @@ class TowerUpgrade:
                     # An unfinished journal may refer to a different hero whose detail
                     # panel is still open. Never apply its recovery to another slot.
                     old_slot = batch.hero_slot or DEFAULT_HERO_SLOT
-                    if target == "hero" and not batch.closed and old_slot != hero_slot:
-                        raise ValueError(
-                            f"Unfinished Hero upgrade for slot {old_slot}; restart with "
-                            f"--hero-slot {old_slot} and finish it before selecting slot {hero_slot}."
-                        )
+                    if not batch.closed and old_slot != hero_slot:
+                        backup = archive_upgrade_journal(journal)
+                        self.report(0, f"Switching Hero slot {old_slot} to {hero_slot}; old journal saved to {backup}. "
+                                       "Closing the old menu before selecting the new Hero.")
+                        self.switching_slot = True
+                        batch.pending_cost = None
+                        batch.pending_levels = 1
+                        batch.done = True
+                        batch.hero_slot = hero_slot
                     if not batch.closed and batch.pending_cost is None and not batch.done:
                         batch = None
                     else:
@@ -153,14 +172,16 @@ class TowerUpgrade:
                 if self.batch is None:
                     self.save()
         self.active = self.batch is not None and not self.batch.closed
+        self.needs_home_verification = target == "hero" and self.batch is None
         self.restore_hero = self.batch is not None and self.batch.restore_hero
         self.rearmed_by_battle = False
         self.navigation = None
         self.observation = None
         self.since = 0
         self.unverified_since = None
-        self.last_seen_time = 0.0
+        self.home_reading_since = None
         self.pending_since = None
+        self.retry_action = None
         self.missed_taps = 0
         self.close_retries = 0
         self.stable_delay = 0.18
@@ -179,8 +200,10 @@ class TowerUpgrade:
     def suspend(self):
         self.navigation = None
         self.observation = None
+        self.home_reading_since = None
         self.unverified_since = None
         self.pending_since = None
+        self.retry_action = None
         if not self.active and self.batch is not None:
             self.rearmed_by_battle = True
 
@@ -191,6 +214,8 @@ class TowerUpgrade:
             self.batch = Batch(self.gem_threshold, 1, self.restore_hero, done=True,
                                hero_slot=self.hero_slot if self.target == "hero" else None)
         else:
+            if self.batch.pending_cost is not None and self.journal is not None and self.journal.exists():
+                archive_upgrade_journal(self.journal)
             self.batch.pending_cost = None
             self.batch.pending_levels = 1
             self.batch.done = True
@@ -218,7 +243,11 @@ class TowerUpgrade:
         return True, None
 
     def _complete_batch(self, time, name, layout, early_reason=None):
-        if self.batch is not None and not self.batch.done:
+        if self.batch is None:
+            # The balance may have dropped below the threshold while opening the panel.
+            self.batch = Batch(self.gem_threshold, 1, self.restore_hero,
+                               hero_slot=self.hero_slot if self.target == "hero" else None)
+        if not self.batch.done:
             self.batch.pending_cost = None
             self.batch.pending_levels = 1
             self.batch.done = True
@@ -230,7 +259,7 @@ class TowerUpgrade:
         return self.finish(time, name, layout)
 
     def feed(self, time, screen, *, allow_start=True):
-        self.last_seen_time = time
+        self.retry_action = None
         reading = (
             screen.name,
             screen.gems,
@@ -241,6 +270,7 @@ class TowerUpgrade:
         )
         if reading != self.observation:
             self.observation, self.since = reading, time
+            self.pending_since = None
             if self.humanize:
                 self.stable_delay = (
                     self.rng.uniform(0.50, 0.78)
@@ -251,6 +281,18 @@ class TowerUpgrade:
                 self.stable_delay = 0.18
         stable = time - self.since >= self.stable_delay
         name, gems, layout, level, cost, bulk_cost = reading
+        if name != "home":
+            self.home_reading_since = None
+
+        # Without a journal we cannot know which Hero owns an already open panel.
+        # Go through Home and explicitly open the requested slot before spending.
+        if self.needs_home_verification:
+            if name in {"home", "gold"}:
+                self.needs_home_verification = False
+            elif name in {"tower", "castles"} and self.batch is None:
+                self.switching_slot = True
+                self.active = True
+                self.batch = Batch(self.gem_threshold, 1, False, done=True, hero_slot=self.hero_slot)
 
         if not self.active:
             if not allow_start:
@@ -266,6 +308,18 @@ class TowerUpgrade:
                 self.restore_hero = False
                 self.rearmed_by_battle = False
                 self.save()
+            if self.target == "tower" and name == "home":
+                # The ordinary Home delay can already have expired after a victory,
+                # ad or chest. Don't let Battle/Replay win on the first sample.
+                if self.home_reading_since is None:
+                    self.home_reading_since = time
+                if (not stable or gems is None
+                        or (gems >= self.gem_threshold and layout not in {"hero", "castle"})):
+                    if time - self.home_reading_since < HOME_READ_TIMEOUT:
+                        return True, None
+                    self.report(time, f"Tower Home reading not verified (gems={gems}, layout={layout}, "
+                                      f"threshold={self.gem_threshold}); continuing play.")
+                    return False, None
             if (name not in {"home", "tower"} or not stable
                     or gems is None or gems < self.gem_threshold):
                 return False, None
@@ -390,30 +444,33 @@ class TowerUpgrade:
                 batch.level + batch.pending_levels,
             )
             if (gems, level) != expected_after:
-                # If neither level nor gem balance changed after ~0.85s, the game
-                # ignored the tap during card bounce; clear pending and retry cleanly.
+                # The original frame predates the ADB recheck and tap. Measure
+                # unchanged readings only from the first post-tap observation.
                 if (gems, level) == (batch.gems, batch.level):
                     if self.pending_since is None:
                         self.pending_since = time
                     elif time - self.pending_since >= 0.85:
-                        self.missed_taps += 1
-                        if self.missed_taps <= 3:
-                            batch.pending_cost = None
-                            batch.pending_levels = 1
-                            self.pending_since = None
-                            self.unverified_since = None
-                            self.save()
-                        else:
+                        if self.missed_taps >= 3:
                             return self._abort_to_home(
                                 time, name, layout,
-                                f"{self.label} upgrade tap ignored {self.missed_taps} times at "
+                                f"{self.label} upgrade tap ignored {self.missed_taps + 1} times at "
                                 f"{batch.confirmed}/{self.upgrade_count}.",
                             )
-                if batch.pending_cost is not None:
-                    return self.wait_for_reading(
-                        time, name, layout,
-                        f"{self.label} upgrade unconfirmed at {batch.confirmed}/{self.upgrade_count}.",
-                    )
+                        bulk = batch.pending_levels == 10
+                        if (bulk_cost if bulk else cost) == batch.pending_cost:
+                            # Keep the original purchase pending through the fresh
+                            # screenshot check. It may still be confirmed there.
+                            self.retry_action = Action(
+                                f"upgrade {self.label} +{batch.pending_levels} retry {self.missed_taps + 1}/3",
+                                LV_UP_10 if bulk else LV_UP,
+                                (gems, level, batch.pending_cost, batch.pending_levels),
+                            )
+                            return True, self.retry_action
+                return self.wait_for_reading(
+                    time, name, layout,
+                    f"{self.label} upgrade unconfirmed at {batch.confirmed}/{self.upgrade_count} "
+                    f"(expected gems/level {expected_after}, observed {(gems, level)}).",
+                )
             else:
                 step_done = batch.pending_levels
                 batch.gems, batch.level = gems, level
@@ -442,7 +499,8 @@ class TowerUpgrade:
         if (gems, level) != (batch.gems, batch.level):
             return self.wait_for_reading(
                 time, name, layout,
-                f"{self.label} level or gem balance changed unexpectedly.",
+                f"{self.label} level or gem balance changed unexpectedly "
+                f"(expected gems/level {(batch.gems, batch.level)}, observed {(gems, level)}).",
             )
         if gems == 0 or (cost in VALID_COSTS and gems < cost):
             return self._complete_batch(
@@ -476,23 +534,29 @@ class TowerUpgrade:
         )
 
     def record_tap(self, action):
-        # Write ahead of the ADB call. A crash leaves a pending tap that can
-        # only be resolved by observing the exact resulting level and balance.
+        # Track the tap before sending it. Only Hero batches persist across runs.
         gems, level, step_cost, step_levels = action.charge
         batch = self.batch
         valid_step = (
             (step_levels == 1 and step_cost in VALID_COSTS)
             or (step_levels == 10 and step_cost in VALID_BULK_COSTS)
         )
-        if (batch is None or batch.pending_cost is not None or batch.done
+        retry = action is self.retry_action
+        if (batch is None or batch.done
+                or (batch.pending_cost is not None) != retry
+                or (retry and (batch.pending_cost, batch.pending_levels) != (step_cost, step_levels))
                 or batch.confirmed + step_levels > self.upgrade_count
                 or (gems, level) != (batch.gems, batch.level)
                 or gems < step_cost
                 or not valid_step):
-            raise RuntimeError(f"{self.label} upgrade stopped: journal and planned tap disagree.")
+            raise RuntimeError(f"{self.label} upgrade stopped: batch and planned tap disagree.")
         batch.pending_cost = step_cost
         batch.pending_levels = step_levels
-        self.pending_since = self.last_seen_time
+        if retry:
+            self.missed_taps += 1
+        self.retry_action = None
+        self.pending_since = None
+        self.unverified_since = None
         self.save()
 
     def finish(self, time, name, layout):
@@ -506,6 +570,14 @@ class TowerUpgrade:
             if self.restore_hero and layout == "castle":
                 return self.navigate(time, "restore hero slots", EXIT_LAYER_VIEW, "home", "hero")
             if not self.restore_hero or layout == "hero":
+                if self.switching_slot:
+                    self.switching_slot = False
+                    self.batch = None
+                    self.active = False
+                    self.restore_hero = False
+                    self.observation = None
+                    self.save()
+                    return True, None
                 self.batch.closed = True
                 self.batch.done = True
                 self.save()

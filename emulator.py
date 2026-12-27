@@ -2,11 +2,13 @@
 
 import ctypes as ct
 from dataclasses import dataclass
+from io import BytesIO
 import json
 from pathlib import Path
 import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from time import sleep
@@ -485,6 +487,34 @@ def adb_run(adb: Path, serial: str, *arguments, timeout=8) -> bytes:
             if _connect_tcp_adb(adb, endpoint):
                 return run(adb, "-s", endpoint, *arguments, timeout=timeout)
         raise
+
+
+SCREENSHOT_FAILURE_LIMIT = 5
+
+
+class ScreenshotFailure(RuntimeError):
+    """All consecutive ADB screenshot attempts returned invalid images."""
+
+
+def capture_adb_png(adb, serial, run_adb, *, on_retry=None):
+    """Retry only image decoding failures. A good frame ends the streak."""
+    from PIL import Image
+
+    for attempt in range(1, SCREENSHOT_FAILURE_LIMIT + 1):
+        # Transport errors retain their own timeout/reconnection handling.
+        raw = run_adb(adb, serial, "exec-out", "screencap", "-p")
+        try:
+            # Pillow can still return pixels when the final PNG chunk is missing.
+            if not raw.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82"):
+                raise OSError("truncated or invalid PNG")
+            with Image.open(BytesIO(raw), formats=("PNG",)) as image:
+                return image.copy()  # Force lazy decoding inside the retry boundary.
+        except (OSError, ValueError, SyntaxError, EOFError, struct.error, Image.DecompressionBombError) as exc:
+            message = f"ADB screenshot {serial} invalid ({attempt}/{SCREENSHOT_FAILURE_LIMIT}): {exc}"
+            if attempt == SCREENSHOT_FAILURE_LIMIT:
+                raise ScreenshotFailure(message) from exc
+            if on_retry is not None:
+                on_retry(f"{message}; recapturing")
 
 
 def _jitter_offset(rng, radius: float) -> float:

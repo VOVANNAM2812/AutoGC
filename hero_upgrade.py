@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from tower_upgrade import Action, VALID_BULK_COSTS, VALID_COSTS
+from tower_upgrade import Action, VALID_BULK_COSTS, VALID_COSTS, archive_upgrade_journal
 
 
 GEM_RESERVE = 1
@@ -83,6 +83,7 @@ class HeroUpgrade:
         self.recovering_purchase = False
         self.aborting = False
         self.disabled = False
+        self.switching_slot = False
         if journal is not None and journal.exists():
             try:
                 data = json.loads(journal.read_text(encoding="utf-8"))
@@ -92,8 +93,11 @@ class HeroUpgrade:
             except (TypeError, ValueError) as exc:
                 raise ValueError("Invalid Hero upgrade journal") from exc
             if self.batch is not None and self.batch.slot != hero:
-                if self.batch.pending is not None:
-                    raise ValueError(f"Finish the existing upgrade for {self.batch.slot} before selecting {hero}")
+                backup = archive_upgrade_journal(journal)
+                self.report(0, f"Switching {self.batch.slot} to {hero}; old journal saved to {backup}. "
+                               "Closing the old menu before selecting the new Hero.")
+                self.switching_slot = True
+                self.aborting = True
                 self.batch = None
                 self._save()
             self.recovering_purchase = self.batch is not None and self.batch.pending is not None
@@ -155,6 +159,10 @@ class HeroUpgrade:
         self.waiting_since = None
         self.suspend()
         if screen.name in HOME_SCREENS:
+            if self.switching_slot:
+                self.switching_slot = False
+                self.aborting = False
+                return True, None
             self.disabled = True
             self.report(time, "Hero upgrades disabled for this run. Resuming autoplay.")
             return False, None

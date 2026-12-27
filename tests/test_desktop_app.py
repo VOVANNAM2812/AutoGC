@@ -37,6 +37,7 @@ class DesktopAppTests(unittest.TestCase):
         self.app._select_device()
         self.app.variables["mode"].set("replay")
         self.app.variables["gems"].set("80")
+        self.app.auto_replay_check.invoke()
         self.app.skill_boss_checks["hero-5"].invoke()
         self.app.skill_boss_checks["archer-1"].invoke()
         self.app.skill_enabled_checks["hero-9"].invoke()
@@ -44,6 +45,7 @@ class DesktopAppTests(unittest.TestCase):
         self.app.device_tree.selection_set("second")
         self.app._select_device()
         self.assertEqual(self.app.variables["mode"].get(), "wave")
+        self.assertFalse(self.app.variables["auto_replay_on_loss"].get())
         self.assertFalse(any(variable.get() for variable in self.app.skill_boss.values()))
         self.assertTrue(self.app.skill_enabled["hero-9"].get())
         self.assertFalse(self.app.variables["boss_altar_skill"].get())
@@ -52,6 +54,7 @@ class DesktopAppTests(unittest.TestCase):
         self.app._select_device()
         self.assertEqual(self.app.variables["mode"].get(), "replay")
         self.assertEqual(self.app.variables["gems"].get(), "80")
+        self.assertTrue(self.app._config().auto_replay_on_loss)
         self.assertEqual(self.app._config().boss_skills, "hero-5,archer-1")
         self.assertEqual(self.app._config().disabled_skills, "hero-9")
         self.assertTrue(self.app._config().boss_altar_skill)
@@ -148,6 +151,100 @@ class DesktopAppTests(unittest.TestCase):
         self.assertFalse(self.app.launching)
         self.assertFalse(self.app.launch_button.instate(["disabled"]))
         error.assert_called_once()
+
+    def test_activity_logs_are_separated_and_follow_device_switch(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        self.app._load(RunConfig(emulator="ldplayer"))
+        self.assertTrue(self.app.log_filter.get())
+        first_dev = Device("LDPlayer 0", "index", "0", "Đang mở")
+        second_dev = Device("LDPlayer 1", "index", "1", "Đang mở")
+        for row, device in (("d0", first_dev), ("d1", second_dev)):
+            self.app.devices[row] = device
+            self.app.device_tree.insert("", "end", iid=row, text=device.name)
+        s0 = SimpleNamespace(
+            config=RunConfig(emulator="ldplayer", target_kind="index", target="0"),
+            key="ldplayer|index|0",
+            process=SimpleNamespace(pid=101),
+            running=True,
+            stopping=False,
+            started=0.0,
+            log_path=Path("s0.log"),
+        )
+        s1 = SimpleNamespace(
+            config=RunConfig(emulator="ldplayer", target_kind="index", target="1"),
+            key="ldplayer|index|1",
+            process=SimpleNamespace(pid=202),
+            running=True,
+            stopping=False,
+            started=0.0,
+            log_path=Path("s1.log"),
+        )
+        for s in (s0, s1):
+            self.app.sessions[s.process.pid] = s
+            row = str(s.process.pid)
+            self.app.rows[row] = s
+            self.app.session_tree.insert("", "end", iid=row, values=(s.config.target, "Đánh Wave", "Đang chạy", "00:00:00"))
+        self.app._log("unique-line-zero", s0)
+        self.app._log("unique-line-one", s1)
+        self.app.device_tree.selection_set("d0")
+        self.app._select_device()
+        text_0 = self.app.log_text.get("1.0", "end")
+        self.assertIn("unique-line-zero", text_0)
+        self.assertNotIn("unique-line-one", text_0)
+        self.assertIn("0", self.app.log_heading.get())
+
+        self.app.device_tree.selection_set("d1")
+        self.app._select_device()
+        text_1 = self.app.log_text.get("1.0", "end")
+        self.assertIn("unique-line-one", text_1)
+        self.assertNotIn("unique-line-zero", text_1)
+        self.assertIn("1", self.app.log_heading.get())
+
+        # Busy logs from session 0 must not evict session 1's buffer.
+        for i in range(2600):
+            self.app._log(f"spam-{i}", s0)
+        self.assertIn("unique-line-one", self.app.log_text.get("1.0", "end"))
+
+        self.app._log("recent-line-one", s1)
+        self.app.log_filter.set(False)
+        self.app._render_log()
+        combined = self.app.log_text.get("1.0", "end")
+        self.assertIn("recent-line-one", combined)
+        self.assertIn("spam-2599", combined)
+
+    def test_selecting_idle_device_clears_previous_session_logs(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        self.app._load(RunConfig(emulator="ldplayer"))
+        first_dev = Device("LDPlayer 0", "index", "0", "Đang mở")
+        idle_dev = Device("LDPlayer 1", "index", "1", "Đang mở")
+        for row, device in (("d0", first_dev), ("d1", idle_dev)):
+            self.app.devices[row] = device
+            self.app.device_tree.insert("", "end", iid=row, text=device.name)
+        s0 = SimpleNamespace(
+            config=RunConfig(emulator="ldplayer", target_kind="index", target="0"),
+            key="ldplayer|index|0",
+            process=SimpleNamespace(pid=101),
+            running=True,
+            stopping=False,
+            started=0.0,
+            log_path=Path("s0.log"),
+        )
+        self.app.sessions[101] = s0
+        self.app.rows["101"] = s0
+        self.app.session_tree.insert("", "end", iid="101", values=("0", "Đánh Wave", "Đang chạy", "00:00:00"))
+        self.app._log("only-in-zero", s0)
+        self.app.device_tree.selection_set("d0")
+        self.app._select_device()
+        self.assertIn("only-in-zero", self.app.log_text.get("1.0", "end"))
+
+        self.app.device_tree.selection_set("d1")
+        self.app._select_device()
+        self.assertEqual(self.app.session_tree.selection(), ())
+        self.assertNotIn("only-in-zero", self.app.log_text.get("1.0", "end"))
 
 
 if __name__ == "__main__":

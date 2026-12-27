@@ -25,9 +25,9 @@ class ConfigTests(unittest.TestCase):
         cases = [
             RunConfig(target_kind="instance", target="Pie64_1", mode="skip20", preview=False, boss_skill="archer-2"),
             RunConfig(target_kind="serial", target="127.0.0.1:5565", mode="replay", upgrade="hero", hero_slot="12", gems="30", levels="10", boss_skill="hero-5", boss_altar_skill=True),
-            RunConfig(upgrade="tower", gems="60", ads=False),
+            RunConfig(upgrade="tower", gems="60", ads=False, preview=False),
             RunConfig(emulator="ldplayer", target_kind="index", target="2", mode="skip10", humanize=False),
-            RunConfig(boss_skills="hero-1,hero-5,archer-2,smith", disabled_skills="hero-3,archer-1"),
+            RunConfig(boss_skills="hero-1,hero-5,archer-2,smith", disabled_skills="hero-3,archer-1", auto_replay_on_loss=True),
         ]
         for config in cases:
             with self.subTest(config=config), patch.object(sys, "argv", ["autoplay.py", *config.arguments()]), \
@@ -38,6 +38,7 @@ class ConfigTests(unittest.TestCase):
                 arguments = play.call_args.args[0]
                 self.assertEqual(arguments.tap, not config.preview)
                 self.assertEqual(arguments.mode, config.mode)
+                self.assertEqual(arguments.auto_replay_on_loss, config.auto_replay_on_loss)
                 self.assertEqual(arguments.boss_skill, config.boss_skill or None)
                 self.assertEqual(arguments.boss_altar_skill, config.boss_altar_skill)
                 self.assertEqual(arguments.boss_skills or [], config.boss_skills.split(",") if config.boss_skills else [])
@@ -48,6 +49,7 @@ class ConfigTests(unittest.TestCase):
                 elif config.upgrade == "tower":
                     self.assertEqual(arguments.upgrade_tower, 60)
                     self.assertIsNone(arguments.upgrade_hero)
+                    self.assertIsNone(play.call_args.args[3])
 
     def test_invalid_input_is_rejected_before_launch(self):
         cases = [RunConfig(seconds="-1"), RunConfig(seconds="1.5"), RunConfig(seconds="abc"),
@@ -156,6 +158,28 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(self.wait_event(events, "exit")[2], 3)
             self.assertFalse(session.running)
             self.assertIn("Nhật ký tiếng Việt", session.log_path.read_text(encoding="utf-8"))
+
+    def test_tower_activity_is_visible_but_not_saved(self):
+        lines = [
+            "  0.67s  Tower upgrade triggered at 60 white gems (threshold 30)",
+            "  0.67s  TAP show castle layers (380, 457)",
+            "  1.75s  TAP open Castle tower (380, 366)",
+            "  3.28s  TAP upgrade Tower +10 (10/50, 10 gems) (405, 628)",
+            "  4.64s  Tower 10/50 confirmed (level 1290, 50 white gems)",
+            "  5.12s  TAP close Tower panel (994, 160)",
+            "  5.76s  TAP close Castles menu (1247, 76)",
+            "  6.76s  TAP restore hero slots (550, 90)",
+            "  8.19s  TAP start next Battle (1191, 648)",
+        ]
+        with TemporaryDirectory() as directory:
+            events = Queue()
+            script = f"print(*{lines!r}, sep='\\n')"
+            session = RunSession(RunConfig(upgrade="tower"), events, log_dir=directory,
+                                 command=[sys.executable, "-u", "-c", script])
+            for line in lines:
+                self.assertEqual(self.wait_event(events, "log")[2], line)
+            self.assertEqual(self.wait_event(events, "exit")[2], 0)
+            self.assertEqual(session.log_path.read_text(encoding="utf-8").splitlines(), lines[-1:])
 
     def test_stop_channel_is_idempotent_and_worker_exits(self):
         with TemporaryDirectory() as directory:

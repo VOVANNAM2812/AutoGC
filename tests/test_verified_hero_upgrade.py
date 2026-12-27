@@ -89,8 +89,20 @@ class VerifiedHeroUpgradeTests(unittest.TestCase):
         _, close_action = restarted.feed(WAIT_SECONDS + 0.3, panel)
         self.assertEqual(close_action.point, DETAIL_CLOSE)
         self.assertEqual(self.journal.read_bytes(), saved)
-        with self.assertRaisesRegex(ValueError, "existing upgrade for hero-2"):
-            HeroUpgrade(lambda *_: None, "hero-1", 20, self.journal)
+        switched = HeroUpgrade(lambda *_: None, "hero-1", 20, self.journal)
+        self.assertTrue(switched.switching_slot)
+        self.assertIsNone(switched.batch)
+        self.assertTrue(any(path.read_bytes() == saved for path in self.journal.parent.glob("hero.previous-*.json")))
+        switched.feed(0, panel)
+        self.assertEqual(switched.feed(0.2, panel)[1].point, DETAIL_CLOSE)
+        listing = screen("hero_list", close_point=LIST_CLOSE)
+        switched.feed(0.4, listing)
+        self.assertEqual(switched.feed(0.6, listing)[1].point, LIST_CLOSE)
+        switched.feed(0.8, home(20))
+        self.assertFalse(switched.disabled)
+        self.assertFalse(switched.switching_slot)
+        switched.feed(1, home(20))
+        self.assertEqual(switched.feed(1.2, home(20))[1].name, "open hero-1 upgrade")
 
     def test_empty_slot_closes_hero_list_and_resumes(self):
         self.upgrade.feed(0, home(20))
@@ -118,10 +130,11 @@ class VerifiedHeroUpgradeTests(unittest.TestCase):
         for fresh_hero in ("selected", "changed"):
             with self.subTest(fresh_hero=fresh_hero), TemporaryDirectory() as temp:
                 journal = Path(temp) / "hero.json"
+                screenshots = iter([png.getvalue()[:-12], png.getvalue()])
 
                 def run_adb(adb, serial, *command):
                     if command == ("exec-out", "screencap", "-p"):
-                        return png.getvalue()
+                        return next(screenshots)
                     self.assertEqual(command, ("shell", "input", "tap", "895", "473"))
                     self.assertEqual(json.loads(journal.read_text())["pending"], [16, 20, 1, 1])
 
@@ -139,6 +152,6 @@ class VerifiedHeroUpgradeTests(unittest.TestCase):
                     autoplay.play(args, target, lambda *_: None, journal)
                     self.assertEqual(vision.call_args.kwargs["hero_point"], (373, 184))
                     navigate.assert_called_once()
-                    self.assertEqual(adb.call_count, 2 if fresh_hero == "selected" else 1)
+                    self.assertEqual(adb.call_count, 3 if fresh_hero == "selected" else 2)
                 if fresh_hero == "changed":
                     self.assertIsNone(json.loads(journal.read_text())["pending"])

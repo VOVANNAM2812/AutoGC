@@ -10,7 +10,7 @@ from unittest.mock import Mock, call, patch
 from PIL import Image
 
 import autoplay
-from emulator import EmulatorTarget
+from emulator import EmulatorTarget, ScreenshotFailure
 
 
 class CaptureTimingTests(unittest.TestCase):
@@ -19,6 +19,51 @@ class CaptureTimingTests(unittest.TestCase):
         buffer = BytesIO()
         Image.new("RGB", (16, 9)).save(buffer, format="PNG")
         return buffer.getvalue()
+
+    def test_bad_screenshots_are_discarded_and_success_resets_streak(self):
+        png = self.png_frame()
+        # Include a broken IDAT with the final chunk intact to exercise lazy decoding.
+        bad = [b"", b"invalid", png[:-1], png[:41] + png[-12:]]
+        report = Mock()
+        with patch.object(autoplay, "sleep"), \
+                patch.object(autoplay, "adb_run", side_effect=(bad + [png]) * 2) as adb:
+            frames = autoplay.adb_frames("adb", "device", 0, report=report)
+            self.addCleanup(frames.close)
+            for _ in range(2):
+                self.assertEqual(next(frames)[1].size, (16, 9))
+        self.assertEqual(adb.call_count, 10)
+        self.assertEqual(report.call_count, 8)
+        for entry, count in zip(report.call_args_list, [1, 2, 3, 4] * 2):
+            self.assertIn(f"({count}/5)", entry.args[1])
+
+    def test_retry_discards_old_focus_and_refreshes_capture_time(self):
+        png = self.png_frame()
+        worker = Mock()
+        with patch.object(autoplay, "monotonic", side_effect=[10, 11, 11.5, 12]), \
+                patch.object(autoplay, "sleep"), \
+                patch.object(autoplay, "capture_raw_screen", return_value=None), \
+                patch.object(autoplay, "adb_run", side_effect=[png, png[:-8], png]):
+            frames = autoplay.adb_frames("adb", "device", 0, start=10, fast_battle=lambda: True,
+                                         focus_worker=worker)
+            self.addCleanup(frames.close)
+            next(frames)  # Raw probe failed. Next frame uses PNG directly.
+            worker.reset_mock()
+            elapsed, _, focus = next(frames)
+            self.assertEqual(elapsed, 2)
+            worker.submit.return_value.cancel.assert_called_once()
+            self.assertIsNone(focus)
+
+    def test_transport_error_is_not_counted_as_corrupt_png(self):
+        with patch.object(autoplay, "adb_run", side_effect=OSError("transport failed")) as adb:
+            with self.assertRaisesRegex(OSError, "transport failed"):
+                next(autoplay.adb_frames("adb", "device", 0))
+            adb.assert_called_once()
+
+    def test_fifth_invalid_image_stops_recapture_before_sixth(self):
+        with patch.object(autoplay, "adb_run", return_value=self.png_frame()[:-20]) as adb:
+            with self.assertRaisesRegex(ScreenshotFailure, "5/5"):
+                next(autoplay.adb_frames("adb", "device", 0))
+            self.assertEqual(adb.call_count, 5)
 
     def test_target_interval_accounts_for_time_already_spent(self):
         png = self.png_frame()

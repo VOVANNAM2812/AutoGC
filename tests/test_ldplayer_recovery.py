@@ -1,6 +1,7 @@
 """Recovery exercises use fake ADB/console commands; no emulator is restarted."""
 
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -11,6 +12,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 import autoplay
+import bluestacks_captcha
 import emulator
 import ldplayer_recovery as recovery
 
@@ -31,6 +33,58 @@ def args(**kwargs):
 
 
 class RecoveryIntegrationTests(unittest.TestCase):
+    def test_screenshot_failure_reaches_recovery_without_extra_window_capture(self):
+        device = target()
+        with patch.object(bluestacks_captcha, "enable_dpi_awareness"), \
+                patch.object(bluestacks_captcha, "ensure_adb_connected", return_value=device.serial), \
+                patch.object(bluestacks_captcha, "foreground_activity", return_value="game"), \
+                patch.object(bluestacks_captcha, "adb_run", return_value=b"") as capture, \
+                patch.object(bluestacks_captcha, "target_window_handle") as window, \
+                patch("builtins.print"):
+            with self.assertRaises(emulator.ScreenshotFailure) as error:
+                bluestacks_captcha.watch_target(device, 15, True, start_screen=Mock())
+        self.assertEqual(capture.call_count, 5)
+        self.assertTrue(recovery.is_ldplayer_failure(device, error.exception))
+        window.assert_not_called()
+
+    def test_five_corrupt_images_restart_selected_instance_reopen_and_resume(self):
+        clock = SimpleNamespace(now=0.0)
+        stream = BytesIO()
+        Image.new("RGB", (16, 9)).save(stream, format="PNG")
+        png = stream.getvalue()
+        report = Mock()
+        foreground = (recovery.GAME_PACKAGE, "game")
+        with TemporaryDirectory() as tmp:
+            console_path = Path(tmp) / "ldconsole.exe"
+            console_path.touch()
+            device = target(ldconsole=console_path)
+            with patch.object(autoplay, "monotonic", side_effect=lambda: clock.now), \
+                    patch.object(autoplay, "sleep", side_effect=lambda _: setattr(clock, "now", 1)), \
+                    patch.object(autoplay, "ensure_adb_connected", return_value=device.serial) as connect, \
+                    patch.object(autoplay, "adb_run", side_effect=[png[:-15]] * 5 + [png]) as capture, \
+                    patch.object(autoplay, "foreground_window", return_value=foreground), \
+                    patch.object(autoplay, "Vision") as vision, \
+                    patch.object(recovery, "monotonic", side_effect=lambda: clock.now), \
+                    patch.object(recovery, "_run_ldconsole", side_effect=[
+                        b"", b"1,Selected,0,0,0,-1,-1", b"", b"",
+                    ]) as console, \
+                    patch.object(recovery, "adb_run", return_value=b"1") as boot, \
+                    patch.object(recovery, "foreground_window", return_value=foreground), \
+                    patch("builtins.print"):
+                vision.return_value.classify.return_value = autoplay.Screen("home")
+                autoplay.play(args(seconds=1), device, report, None)
+        self.assertEqual(capture.call_count, 6)
+        self.assertEqual(connect.call_count, 2)
+        self.assertEqual([c.args for c in console.call_args_list], [
+            (device, "quit", "--index", 1), (device, "list2"),
+            (device, "launch", "--index", 1),
+            (device, "runapp", "--index", 1, "--packagename", recovery.GAME_PACKAGE),
+        ])
+        boot.assert_called_once_with(device.adb, device.serial, "shell", "getprop",
+                                     "sys.boot_completed", timeout=5)
+        vision.return_value.classify.assert_called_once()
+        self.assertTrue(any("5/5" in entry.args[1] for entry in report.call_args_list))
+
     def test_window_timeout_closes_old_resources_and_resumes_with_same_deadline(self):
         clock = SimpleNamespace(now=10.0)
         frame = Image.new("RGB", (1280, 720))
@@ -107,6 +161,8 @@ class RecoveryIntegrationTests(unittest.TestCase):
         for options, device, error in (
             (args(tap=False), target(), timeout),
             (args(), target(emulator="bluestacks"), timeout),
+            (args(tap=False), target(), emulator.ScreenshotFailure("5/5")),
+            (args(), target(emulator="bluestacks"), emulator.ScreenshotFailure("5/5")),
             (args(), target(), RuntimeError("journal and planned tap disagree")),
         ):
             with self.subTest(options=options, device=device), \
@@ -218,6 +274,79 @@ class RestartCommandsTests(unittest.TestCase):
         self.assertEqual(emulator.resolve_target(emulator="ldplayer", serial="emulator-5558").index, 2)
         with self.assertRaises(ValueError):
             emulator.resolve_target(emulator="ldplayer", serial="emulator-5558", index=0)
+
+    def test_inactivity_timeout_restarts_when_stuck_without_ad(self):
+        clock = SimpleNamespace(now=10.0)
+        frame = Image.new("RGB", (1280, 720))
+
+        def capture(*_args, **_kwargs):
+            for elapsed in (0, 99, 100):
+                clock.now = 10 + elapsed
+                yield elapsed, frame, None
+            self.fail("The stalled non-ad session should have triggered recovery")
+
+        captures = iter([capture(), iter(())])
+        with patch.object(autoplay, "monotonic", side_effect=lambda: clock.now), \
+                patch.object(autoplay, "ensure_adb_connected", return_value="emulator-5556"), \
+                patch.object(autoplay, "adb_frames", side_effect=lambda *_a, **_kw: next(captures)), \
+                patch.object(autoplay, "foreground_window", return_value=(recovery.GAME_PACKAGE, "game")), \
+                patch.object(autoplay, "Vision") as vision, \
+                patch.object(autoplay, "restart_ldplayer", return_value=True) as recover, \
+                patch("builtins.print"):
+            vision.return_value.classify.return_value = autoplay.Screen("unknown")
+            autoplay.play(args(), target(), Mock(), None)
+        recover.assert_called_once()
+
+    def test_manual_captcha_pauses_inactivity_timeout(self):
+        player = autoplay.Player("wave", Mock(), auto_captcha=False)
+        player.feed(0, autoplay.Screen("captcha"))
+        self.assertTrue(player.paused)
+        recovery.check_inactivity_timeout(player, 150.0, 0.0, pause_inactivity=True)
+        with self.assertRaises(recovery.LDPlayerRestartRequired):
+            recovery.check_inactivity_timeout(player, 150.0, 0.0, pause_inactivity=False)
+
+    def test_is_ldplayer_failure_matches_tcp_alias_unavailable_only(self):
+        dev = target(serial="emulator-5556")
+        self.assertTrue(recovery.is_ldplayer_failure(
+            dev, RuntimeError("ADB device 127.0.0.1:5557 is unavailable. Make sure it is running.")
+        ))
+        self.assertFalse(recovery.is_ldplayer_failure(
+            dev, RuntimeError("LDPlayer instance 1: ADB is disabled in leidian1.config.")
+        ))
+        self.assertFalse(recovery.is_ldplayer_failure(
+            dev, RuntimeError("ADB device 127.0.0.1:5555 is unavailable.")
+        ))
+
+    def test_transient_list2_and_runapp_errors_retry_during_restart(self):
+        clock = SimpleNamespace(now=0.0)
+        list_responses = iter([
+            b"1,Selected,invalid\n",
+            b"1,Selected,0,0,0,-1,-1\n",
+        ])
+        runapp_calls = {"count": 0}
+
+        def console(executable, *command, **_kwargs):
+            if command == ("list2",):
+                return next(list_responses)
+            if command[:2] == ("runapp", "--index"):
+                runapp_calls["count"] += 1
+                if runapp_calls["count"] == 1:
+                    raise subprocess.TimeoutExpired([str(executable), *command], 15)
+            return b""
+
+        with TemporaryDirectory() as directory:
+            console_path = Path(directory) / "ldconsole.exe"
+            console_path.touch()
+            with patch.object(recovery, "run", side_effect=console), \
+                    patch.object(recovery, "monotonic", side_effect=lambda: clock.now), \
+                    patch.object(recovery, "sleep", side_effect=lambda s: setattr(clock, "now", clock.now + s)), \
+                    patch.object(recovery, "adb_run", return_value=b"1"), \
+                    patch.object(recovery, "foreground_window", side_effect=lambda *_a: (
+                        (recovery.GAME_PACKAGE, "game") if runapp_calls["count"] >= 2
+                        else ("com.android.launcher3", "launcher")
+                    )):
+                self.assertTrue(recovery.restart_ldplayer(target(ldconsole=console_path), Mock()))
+        self.assertEqual(runapp_calls["count"], 2)
 
 
 if __name__ == "__main__":
