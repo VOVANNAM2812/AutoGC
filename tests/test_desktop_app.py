@@ -1,8 +1,9 @@
 """Tk integration checks. Windows are withdrawn; no emulator operations run."""
 
+from pathlib import Path
 import tkinter as tk
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from desktop_app import DesktopApp
 from desktop_backend import Device, RunConfig
@@ -113,6 +114,37 @@ class DesktopAppTests(unittest.TestCase):
             self.app.start()
         worker.assert_not_called()
         error.assert_called_once()
+
+    def test_start_buttons_choose_the_task_and_become_stop(self):
+        class FakeSession:
+            def __init__(self, config, events):
+                self.config, self.key, self.running, self.stopping = config, config.key, True, False
+                self.process, self.log_path, self.started = Mock(pid=len(started) + 1), Path("x.log"), 0
+                started.append(self)
+
+            def stop(self):
+                self.stopping = True
+
+        started = []
+        self.app._load(RunConfig(mode="skip30"))
+        buttons = {"skip30": self.app.start_button, "dragon": self.app.dragon_button}
+        with patch("desktop_app.RunSession", FakeSession):
+            for mode, other in (("dragon", "skip30"), ("skip30", "dragon")):
+                buttons[mode].invoke()
+                self.assertEqual(started[-1].config.mode, mode)
+                self.assertEqual(self.app.variables["mode"].get(), "skip30")
+                self.assertEqual(buttons[mode].cget("text"), "Dừng")
+                self.assertEqual(str(buttons[mode].cget("style")), "Stop.TButton")
+                self.assertTrue(buttons[other].instate(["disabled"]))
+                buttons[mode].invoke()
+                self.assertTrue(started[-1].stopping)
+                self.assertTrue(buttons[mode].instate(["disabled"]))
+                started[-1].running = False
+                self.app._tick()
+                self.assertFalse(buttons[mode].instate(["disabled"]))
+                self.assertTrue(buttons[mode].cget("text").startswith("Bắt đầu"))
+                self.assertFalse(buttons[other].instate(["disabled"]))
+        self.assertEqual(len(started), 2)
 
     def test_empty_discovery_updates_status_and_keeps_selection(self):
         self.app._load(RunConfig(target_kind="instance", target="Pie64_1"))

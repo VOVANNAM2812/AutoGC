@@ -1,7 +1,7 @@
 """Vietnamese Windows desktop controller for Grow Castle automation."""
 
 from collections import deque
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import datetime
 import os
 from queue import Empty, Queue
@@ -107,6 +107,9 @@ class DesktopApp:
         style.configure("Primary.TButton", background=BLUE, foreground="white", font=("Segoe UI", 10, "bold"))
         style.map("Primary.TButton", background=[("disabled", "#b5c8ee"), ("active", "#1d4ed8")],
                   foreground=[("disabled", "#f4f7ff")])
+        style.configure("Stop.TButton", background="#dc2626", foreground="white", font=("Segoe UI", 10, "bold"))
+        style.map("Stop.TButton", background=[("disabled", "#eeb4b4"), ("active", "#b91c1c")],
+                  foreground=[("disabled", "#fff5f5")])
         style.configure("Danger.TButton", foreground="#be3347", background="#fff0f2")
         style.configure("TCheckbutton", background="white", padding=(0, 4))
         style.configure("TRadiobutton", background="white", padding=(0, 5))
@@ -198,7 +201,8 @@ class DesktopApp:
         ttk.Label(modes, text="01  Chế độ chơi", style="Title.TLabel").pack(anchor="w", pady=(0, 6))
         buttons = ttk.Frame(modes)
         buttons.pack(anchor="w")
-        for index, (code, name) in enumerate(MODES.items()):
+        # Dragon runs have their own start button instead of a mode choice.
+        for index, (code, name) in enumerate((code, name) for code, name in MODES.items() if code != "dragon"):
             ttk.Radiobutton(buttons, text=name, variable=self.variables["mode"], value=code).grid(
                 row=index // 2, column=index % 2, sticky="w", padx=(0, 15))
         self.auto_replay_check = ttk.Checkbutton(
@@ -266,7 +270,7 @@ class DesktopApp:
                   style="Muted.TLabel", wraplength=760, justify="left").pack(anchor="w", pady=(2, 0))
 
         ttk.Label(dragon, text="Rồng và rã đồ", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(dragon, text="Dùng khi chọn chế độ Đánh rồng ở tab Thiết lập thao tác.",
+        ttk.Label(dragon, text="Bấm nút Bắt đầu đánh rồng ở góc dưới bên phải để chạy với các lựa chọn này.",
                   style="Muted.TLabel").pack(anchor="w", pady=(4, 8))
         dragon_row = ttk.Frame(dragon)
         dragon_row.pack(anchor="w", pady=(0, 4))
@@ -369,8 +373,11 @@ class DesktopApp:
         tk.Label(footer, textvariable=self.target_label, bg=BG, fg=INK, anchor="w", font=("Segoe UI", 10, "bold")).grid(row=0, column=0, sticky="ew")
         tk.Label(footer, textvariable=self.status, bg=BG, fg=MUTED, anchor="w", font=("Segoe UI", 9)).grid(row=1, column=0, sticky="ew")
         ttk.Button(footer, text="Mở nhật ký", command=self.open_logs).grid(row=0, column=1, rowspan=2, padx=(8, 10))
-        self.start_button = ttk.Button(footer, text="Bắt đầu", style="Primary.TButton", command=self.start)
+        self.start_button = ttk.Button(footer, text="Bắt đầu", width=17, style="Primary.TButton", command=self.toggle)
         self.start_button.grid(row=0, column=2, rowspan=2)
+        self.dragon_button = ttk.Button(footer, text="Bắt đầu đánh rồng", width=17, style="Primary.TButton",
+                                        command=lambda: self.toggle(dragon=True))
+        self.dragon_button.grid(row=0, column=3, rowspan=2, padx=(8, 0))
 
     def _config(self):
         config = RunConfig(emulator=self.emulator, **{name: var.get() for name, var in self.variables.items()})
@@ -391,6 +398,8 @@ class DesktopApp:
         self.emulator = config.emulator
         for name, variable in self.variables.items():
             variable.set(getattr(config, name))
+        if config.mode == "dragon":
+            self.variables["mode"].set("wave")
         self.upgrade_choice.set(next(name for name, code in UPGRADES.items() if code == config.upgrade))
         self.target_choice.set(next(name for name, code in TARGETS.items() if code == config.target_kind))
         selected = set(skill_slots(config.boss_skills)) | {config.boss_skill}
@@ -506,7 +515,7 @@ class DesktopApp:
         self.launching = True
         self.launch_cancel.clear()
         self.launch_button.configure(state="disabled", text="Đang mở game…")
-        self.start_button.configure(state="disabled")
+        self._update_start_buttons()
         self.status.set(f"Đang chuẩn bị LDPlayer instance {index}…")
 
         def work():
@@ -519,11 +528,37 @@ class DesktopApp:
                 self.events.put(("launch_error", config, str(exc)))
         Thread(target=work, daemon=True).start()
 
-    def start(self):
+    def _current_session(self):
+        key = self._config().key
+        return next((s for s in self.sessions.values() if s.running and s.key == key), None)
+
+    def toggle(self, dragon=False):
+        """Start this button's task on the chosen emulator, or stop it if it is already running."""
+        session = self._current_session()
+        if session is None:
+            self.start(dragon)
+        else:
+            self._stop(session)
+        self._update_start_buttons()
+
+    def _update_start_buttons(self):
+        session = self._current_session()
+        for button, label, dragon in ((self.start_button, "Bắt đầu", False),
+                                      (self.dragon_button, "Bắt đầu đánh rồng", True)):
+            if session is not None and (session.config.mode == "dragon") == dragon:
+                button.configure(style="Stop.TButton", text="Đang dừng…" if session.stopping else "Dừng",
+                                 state="disabled" if session.stopping else "normal")
+            else:
+                button.configure(style="Primary.TButton", text=label,
+                                 state="disabled" if session or self.closing or self.launching else "normal")
+
+    def start(self, dragon=False):
         if self.closing or self.launching:
             return
         try:
             config = self._remember()
+            if dragon:
+                config = replace(config, mode="dragon")
             config.arguments()
             # Auto-selection could resolve to a target already owned by another
             # session. Require an explicit target when combining sessions.
@@ -561,16 +596,16 @@ class DesktopApp:
             self._render_log()
 
     def stop_selected(self):
-        session = self._selected_session()
-        if session and session.running:
+        self._stop(self._selected_session())
+
+    def _stop(self, session):
+        if session and session.running and not session.stopping:
             session.stop()
             self._log("Đã gửi yêu cầu dừng phiên.", session)
 
     def stop_all(self):
         for session in list(self.sessions.values()):
-            if session.running and not session.stopping:
-                session.stop()
-                self._log("Đã gửi yêu cầu dừng phiên.", session)
+            self._stop(session)
 
     def _log(self, message, session=None):
         label = session.config.target or "Tự chọn" if session else "Ứng dụng"
@@ -674,8 +709,7 @@ class DesktopApp:
         self.stop_all_button.configure(state="normal" if active and not self.closing else "disabled")
         config = self._config()
         self.target_label.set(f"{self.emulator_choice.get()} · {config.target or 'Tự chọn cửa sổ'}")
-        busy = any(session.key == config.key for session in active)
-        self.start_button.configure(state="disabled" if busy or self.closing or self.launching else "normal")
+        self._update_start_buttons()
         self.launch_button.configure(state="normal" if self.emulator == "ldplayer" and not self.launching
                                      and not self.closing else "disabled",
                                      text="Đang mở game…" if self.launching else "Mở LDPlayer & vào game")
