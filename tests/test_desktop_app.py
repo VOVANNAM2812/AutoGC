@@ -127,9 +127,10 @@ class DesktopAppTests(unittest.TestCase):
 
         started = []
         self.app._load(RunConfig(mode="skip30"))
-        buttons = {"skip30": self.app.start_button, "dragon": self.app.dragon_button}
+        buttons = {"skip30": self.app.start_button, "dragon": self.app.dragon_button,
+                   "dungeon": self.app.dungeon_button}
         with patch("desktop_app.RunSession", FakeSession):
-            for mode, other in (("dragon", "skip30"), ("skip30", "dragon")):
+            for mode, other in (("dragon", "skip30"), ("skip30", "dungeon"), ("dungeon", "dragon")):
                 buttons[mode].invoke()
                 self.assertEqual(started[-1].config.mode, mode)
                 self.assertEqual(self.app.variables["mode"].get(), "skip30")
@@ -144,16 +145,18 @@ class DesktopAppTests(unittest.TestCase):
                 self.assertFalse(buttons[mode].instate(["disabled"]))
                 self.assertTrue(buttons[mode].cget("text").startswith("Bắt đầu"))
                 self.assertFalse(buttons[other].instate(["disabled"]))
-        self.assertEqual(len(started), 2)
+        self.assertEqual(len(started), 3)
         # The second "round 1" follows an LDPlayer recovery inside the same session.
         for line in (" 12.89s  Dragon round 1 finished", " 20.00s  Dragon round 2 finished",
                      " 25.10s  Salvaged item 1/10", " 26.00s  Salvage finished: 1/10 item(s) (x)",
                      "300.00s  Dragon round 1 finished"):
             self.app.events.put(("log", started[0], line))
+        self.app.events.put(("log", started[2], "  9.00s  Dungeon round 1 finished"))
         self.app._tick()
         tree = self.app.session_tree
         self.assertEqual([tree.set("1", name) for name in ("rounds", "salvaged")], [3, 1])
         self.assertEqual([tree.set("2", name) for name in ("rounds", "salvaged")], ["–", "–"])
+        self.assertEqual([tree.set("3", name) for name in ("rounds", "salvaged")], [1, "–"])
 
     def test_empty_discovery_updates_status_and_keeps_selection(self):
         self.app._load(RunConfig(target_kind="instance", target="Pie64_1"))

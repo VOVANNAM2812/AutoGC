@@ -18,8 +18,9 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BOSS_SKILL_SLOTS = tuple(f"archer-{index}" for index in range(1, 3)) + tuple(
     f"hero-{index}" for index in range(1, 10))
 CONFIGURABLE_SKILL_SLOTS = ("smith", *BOSS_SKILL_SLOTS)
-PLAY_MODES = ("wave", "replay", "skip10", "skip20", "skip30", "dragon")
+PLAY_MODES = ("wave", "replay", "skip10", "skip20", "skip30", "dragon", "dungeon")
 DRAGON_NAMES = ("green", "black", "red", "sin", "legendary", "bone", "ancient")
+DUNGEON_NAMES = ("beginner", "intermediate", "expert")
 
 
 def skill_slots(value):
@@ -44,6 +45,7 @@ class RunConfig:
     disabled_skills: str = ""
     boss_altar_skill: bool = False
     dragon: str = "legendary"
+    dungeon: str = "beginner"
     dragon_disabled_skills: str = ""
     dragon_altar_skill: bool = False
     salvage_every: str = "10"
@@ -84,8 +86,12 @@ class RunConfig:
             args.append("--tap")
         for name, enabled in (("ads", self.ads), ("auto-captcha", self.captcha), ("humanize", self.humanize)):
             args.append(f"--{'' if enabled else 'no-'}{name}")
-        dragon = self.mode == "dragon"
-        if dragon:
+        dragon = self.mode in ("dragon", "dungeon")
+        if self.mode == "dungeon":
+            if self.dungeon not in DUNGEON_NAMES:
+                raise ValueError("Loại dungeon không hợp lệ.")
+            args.extend(["--dungeon", self.dungeon])
+        elif dragon:
             if self.dragon not in DRAGON_NAMES:
                 raise ValueError("Loại rồng không hợp lệ.")
             args.extend(["--dragon", self.dragon,
@@ -95,7 +101,7 @@ class RunConfig:
             raise ValueError("Skill dành cho Boss phải là archer-1, archer-2 hoặc hero-1 đến hero-9.")
         if self.boss_skill and not dragon:
             args.extend(["--boss-skill", self.boss_skill])
-        # Dragon mode has its own skill page; the wave/Boss choices stay untouched.
+        # Dragon and dungeon runs share their own skill page; the wave/Boss choices stay untouched.
         for name, value, label in (("boss_skills", "" if dragon else self.boss_skills, "Skill chỉ dùng khi Boss"),
                                    ("disabled_skills", self.dragon_disabled_skills if dragon
                                     else self.disabled_skills, "Skill không dùng")):
@@ -145,6 +151,7 @@ class RunConfig:
                               ("target_kind", ("auto", "instance", "index", "serial")),
                               ("mode", PLAY_MODES),
                               ("dragon", DRAGON_NAMES),
+                              ("dungeon", DUNGEON_NAMES),
                               ("upgrade", ("none", "hero", "tower")),
                               ("boss_skill", ("", *BOSS_SKILL_SLOTS))):
             if values.get(name, defaults[name]) not in choices:

@@ -22,7 +22,7 @@ from ad_closer import AdCloser, CloseVideoDetector, KEYCODE_BACK
 from battle_capture import BattleFrameStream
 from bluestacks_captcha import TOP_FALLBACK, watch_target
 from captcha import VIEWPORT
-from dragon import DRAGONS, DRAGON_SCREENS, DragonInfo, DragonRun, DragonVision
+from dragon import DRAGONS, DRAGON_SCREENS, DUNGEONS, DragonInfo, DragonRun, DragonVision
 from emulator import (
     AD_OVERLAY_PACKAGES,
     adb_run,
@@ -713,10 +713,11 @@ class Vision:
         speed_offsets = tuple(dy for dy in hud_offsets if self.matches(rgb, "speed", dy))
         if speed_offsets:
             wave_visible = any(self.matches(rgb, "wave", dy) for dy in speed_offsets)
-            # Dungeon battles have no WAVE label; the dragon's own name replaces the BOSS bar.
-            boss_visible = (not wave_visible if self.dragon is not None else
+            # The dragon's or mini boss's own name replaces the BOSS bar; dungeons count down before it.
+            boss_visible = (not wave_visible and self.dragon.find(rgb, "dungeon_bar") is None
+                            if self.dragon is not None else
                             (self.track_boss or not wave_visible) and self.matches_boss(rgb))
-            if not (wave_visible or boss_visible):
+            if not (wave_visible or boss_visible or self.dragon is not None):
                 return Screen("unknown")
             archers = [index for index, (_, x, bar_y, _) in enumerate(ARCHER_SKILLS)
                        if _skill_bar_full(rgb, x, bar_y)]
@@ -1569,7 +1570,7 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
     disabled_skills = {slot if slot == "smith" else SKILL_SLOTS.index(slot)
                        for slot in (getattr(args, "disabled_skills", None) or ())}
     boss_altar_skill = bool(getattr(args, "boss_altar_skill", False))
-    dragon = args.dragon if args.mode == "dragon" else None
+    dragon = getattr(args, args.mode) if args.mode in {"dragon", "dungeon"} else None
     player = Player(
         args.mode,
         report,
@@ -1584,7 +1585,8 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
         boss_altar_skill=boss_altar_skill,
         hero_upgrade=hero_upgrade,
         auto_replay_on_loss=getattr(args, "auto_replay_on_loss", False),
-        dragon=DragonRun(report, salvage_every=args.salvage_every,
+        # Dungeons drop runes, which must never be salvaged.
+        dragon=DragonRun(report, kind=args.mode, salvage_every=args.salvage_every if args.mode == "dragon" else 0,
                          salvage_count=args.salvage_count) if dragon else None,
     )
     vision = Vision(
@@ -1913,10 +1915,13 @@ def parse_hero_upgrade(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--video", type=Path, help="preview decisions on a recorded MP4")
-    parser.add_argument("--mode", choices=("wave", "replay", "skip", "skip10", "skip20", "skip30", "dragon"), default="wave")
+    parser.add_argument("--mode", choices=("wave", "replay", "skip", "skip10", "skip20", "skip30", "dragon", "dungeon"),
+                        default="wave")
     parser.add_argument("--dragon", choices=tuple(DRAGONS), default="legendary",
                         help="Dungeon dragon for --mode dragon (default: legendary); the BOSS skill and "
                              "Altar options then apply to the dragon")
+    parser.add_argument("--dungeon", choices=tuple(DUNGEONS), default="beginner",
+                        help="dungeon for --mode dungeon (default: beginner)")
     parser.add_argument("--salvage-every", type=int, default=10, metavar="ROUNDS",
                         help="salvage A-grade equipment after this many dragon rounds, 0 = never (default: 10)")
     parser.add_argument("--salvage-count", type=int, default=10, metavar="ITEMS",

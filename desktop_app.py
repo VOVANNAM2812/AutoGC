@@ -24,9 +24,10 @@ MUTED = "#66758b"
 BLUE = "#2563eb"
 NAVY = "#142139"
 MODES = {"wave": "Đánh Wave", "replay": "Replay 100%", "skip10": "Skip 10", "skip20": "Skip 20", "skip30": "Skip 30",
-         "dragon": "Đánh rồng"}
+         "dragon": "Đánh rồng", "dungeon": "Đánh dungeon"}
 DRAGONS = {"Green Dragon": "green", "Black Dragon": "black", "Red Dragon": "red", "Sin": "sin",
            "Legendary Dragon": "legendary", "Bone Dragon": "bone", "Ancient Dragon": "ancient"}
+DUNGEONS = {"Beginner Dungeon": "beginner", "Intermediate Dungeon": "intermediate", "Expert Dungeon": "expert"}
 UPGRADES = {"Không nâng cấp": "none", "Nâng Hero": "hero", "Nâng Tháp": "tower"}
 TARGETS = {"Tự chọn cửa sổ": "auto", "Tên instance": "instance", "Chỉ số instance": "index", "Serial ADB": "serial"}
 EMULATORS = {"BlueStacks 5": "bluestacks", "LDPlayer 9": "ldplayer"}
@@ -192,7 +193,7 @@ class DesktopApp:
         self.notebook.add(boss, text="Kỹ năng Boss")
         dragon = ttk.Frame(self.notebook, padding=(18, 12))
         self.dragon_tab = dragon
-        self.notebook.add(dragon, text="Đánh rồng")
+        self.notebook.add(dragon, text="Rồng & Dungeon")
         self.notebook.add(advanced, text="Kết nối nâng cao")
         general.columnconfigure(0, weight=1)
         general.columnconfigure(1, weight=1)
@@ -201,8 +202,9 @@ class DesktopApp:
         ttk.Label(modes, text="01  Chế độ chơi", style="Title.TLabel").pack(anchor="w", pady=(0, 6))
         buttons = ttk.Frame(modes)
         buttons.pack(anchor="w")
-        # Dragon runs have their own start button instead of a mode choice.
-        for index, (code, name) in enumerate((code, name) for code, name in MODES.items() if code != "dragon"):
+        # Dragon and dungeon runs have their own start buttons instead of a mode choice.
+        for index, (code, name) in enumerate((code, name) for code, name in MODES.items()
+                                               if code not in ("dragon", "dungeon")):
             ttk.Radiobutton(buttons, text=name, variable=self.variables["mode"], value=code).grid(
                 row=index // 2, column=index % 2, sticky="w", padx=(0, 15))
         self.auto_replay_check = ttk.Checkbutton(
@@ -269,24 +271,26 @@ class DesktopApp:
         ttk.Label(boss, text="Altar bấm một lần khi Boss xuất hiện; Smith vẫn cần HP dưới 50%.",
                   style="Muted.TLabel", wraplength=760, justify="left").pack(anchor="w", pady=(2, 0))
 
-        ttk.Label(dragon, text="Rồng và rã đồ", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(dragon, text="Bấm nút Bắt đầu đánh rồng ở góc dưới bên phải để chạy với các lựa chọn này.",
+        ttk.Label(dragon, text="Rồng, dungeon và rã đồ", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(dragon, text="Bấm Bắt đầu đánh rồng hoặc Bắt đầu dungeon ở góc dưới bên phải. Skill và Altar dùng chung cho cả hai.",
                   style="Muted.TLabel").pack(anchor="w", pady=(4, 8))
         dragon_row = ttk.Frame(dragon)
         dragon_row.pack(anchor="w", pady=(0, 4))
         self.dragon_choice = tk.StringVar()
-        ttk.Label(dragon_row, text="Loại rồng").pack(side="left", padx=(0, 6))
-        dragon_combo = ttk.Combobox(dragon_row, textvariable=self.dragon_choice, values=list(DRAGONS),
-                                    state="readonly", width=18)
-        dragon_combo.pack(side="left", padx=(0, 14))
-        dragon_combo.bind("<<ComboboxSelected>>", lambda event: self.variables["dragon"].set(
-            DRAGONS[self.dragon_choice.get()]))
-        for name, label, minimum in (("salvage_every", "Rã đồ sau mỗi (lượt)", 0),
-                                     ("salvage_count", "Số đồ rã mỗi lần", 1)):
+        self.dungeon_choice = tk.StringVar()
+        for label, name, choice, options in (("Rồng", "dragon", self.dragon_choice, DRAGONS),
+                                             ("Dungeon", "dungeon", self.dungeon_choice, DUNGEONS)):
+            ttk.Label(dragon_row, text=label).pack(side="left", padx=(0, 6))
+            combo = ttk.Combobox(dragon_row, textvariable=choice, values=list(options), state="readonly", width=19)
+            combo.pack(side="left", padx=(0, 12))
+            combo.bind("<<ComboboxSelected>>", lambda event, name=name, choice=choice, options=options:
+                       self.variables[name].set(options[choice.get()]))
+        for name, label, minimum in (("salvage_every", "Rã sau (lượt)", 0),
+                                     ("salvage_count", "Số đồ rã", 1)):
             ttk.Label(dragon_row, text=label).pack(side="left", padx=(0, 6))
             ttk.Spinbox(dragon_row, from_=minimum, to=200, textvariable=self.variables[name], width=4).pack(
                 side="left", padx=(0, 14))
-        ttk.Label(dragon, text="Chỉ rã trang bị bậc A chưa mặc trong túi, kể cả món đã có từ trước; "
+        ttk.Label(dragon, text="Rã đồ chỉ khi đánh rồng: trang bị bậc A chưa mặc, kể cả món có từ trước, "
                   "không khôi phục được. 0 lượt = không rã.", style="Muted.TLabel", wraplength=760,
                   justify="left").pack(anchor="w", pady=(0, 8))
         self.dragon_skill_enabled = {slot: tk.BooleanVar(value=True) for slot in SKILL_LABELS}
@@ -298,10 +302,10 @@ class DesktopApp:
             check = ttk.Checkbutton(dragon_grid, text=f"Dùng {label}", variable=self.dragon_skill_enabled[slot])
             check.grid(row=index // 4, column=index % 4, sticky="w")
             self.dragon_skill_checks[slot] = check
-        self.dragon_altar_check = ttk.Checkbutton(dragon, text="Dùng Altar skill lên rồng",
+        self.dragon_altar_check = ttk.Checkbutton(dragon, text="Dùng Altar skill lên rồng / trùm dungeon",
                                                  variable=self.variables["dragon_altar_skill"])
         self.dragon_altar_check.pack(anchor="w", pady=(6, 0))
-        ttk.Label(dragon, text="Altar bấm một lần khi rồng xuất hiện; Smith vẫn cần HP dưới 50%.",
+        ttk.Label(dragon, text="Altar bấm một lần khi rồng hoặc trùm dungeon xuất hiện; Smith vẫn cần HP dưới 50%.",
                   style="Muted.TLabel").pack(anchor="w", pady=(2, 0))
 
         advanced.columnconfigure(1, weight=1)
@@ -343,7 +347,7 @@ class DesktopApp:
         session_table.pack(fill="x", pady=(6, 0))
         self.session_tree = ttk.Treeview(session_table, columns=("target", "mode", "state", "rounds", "salvaged", "time"), show="headings", height=2, selectmode="browse")
         for name, label, width in (("target", "Giả lập", 150), ("mode", "Chế độ", 130), ("state", "Trạng thái", 130),
-                                   ("rounds", "Lượt rồng", 95), ("salvaged", "Đồ đã rã", 95), ("time", "Thời gian", 95)):
+                                   ("rounds", "Lượt đánh", 95), ("salvaged", "Đồ đã rã", 95), ("time", "Thời gian", 95)):
             self.session_tree.heading(name, text=label)
             self.session_tree.column(name, width=width, minwidth=70, stretch=True)
         self.session_tree.pack(side="left", fill="x", expand=True)
@@ -377,8 +381,11 @@ class DesktopApp:
         self.start_button = ttk.Button(footer, text="Bắt đầu", width=17, style="Primary.TButton", command=self.toggle)
         self.start_button.grid(row=0, column=2, rowspan=2)
         self.dragon_button = ttk.Button(footer, text="Bắt đầu đánh rồng", width=17, style="Primary.TButton",
-                                        command=lambda: self.toggle(dragon=True))
+                                        command=lambda: self.toggle("dragon"))
         self.dragon_button.grid(row=0, column=3, rowspan=2, padx=(8, 0))
+        self.dungeon_button = ttk.Button(footer, text="Bắt đầu dungeon", width=17, style="Primary.TButton",
+                                         command=lambda: self.toggle("dungeon"))
+        self.dungeon_button.grid(row=0, column=4, rowspan=2, padx=(8, 0))
 
     def _config(self):
         config = RunConfig(emulator=self.emulator, **{name: var.get() for name, var in self.variables.items()})
@@ -399,13 +406,14 @@ class DesktopApp:
         self.emulator = config.emulator
         for name, variable in self.variables.items():
             variable.set(getattr(config, name))
-        if config.mode == "dragon":
+        if config.mode in ("dragon", "dungeon"):
             self.variables["mode"].set("wave")
         self.upgrade_choice.set(next(name for name, code in UPGRADES.items() if code == config.upgrade))
         self.target_choice.set(next(name for name, code in TARGETS.items() if code == config.target_kind))
         selected = set(skill_slots(config.boss_skills)) | {config.boss_skill}
         disabled = set(skill_slots(config.disabled_skills))
         self.dragon_choice.set(next(name for name, code in DRAGONS.items() if code == config.dragon))
+        self.dungeon_choice.set(next(name for name, code in DUNGEONS.items() if code == config.dungeon))
         dragon_disabled = set(skill_slots(config.dragon_disabled_skills))
         for slot in SKILL_LABELS:
             self.skill_enabled[slot].set(slot not in disabled)
@@ -533,33 +541,35 @@ class DesktopApp:
         key = self._config().key
         return next((s for s in self.sessions.values() if s.running and s.key == key), None)
 
-    def toggle(self, dragon=False):
+    def toggle(self, mode=None):
         """Start this button's task on the chosen emulator, or stop it if it is already running."""
         session = self._current_session()
         if session is None:
-            self.start(dragon)
+            self.start(mode)
         else:
             self._stop(session)
         self._update_start_buttons()
 
     def _update_start_buttons(self):
         session = self._current_session()
-        for button, label, dragon in ((self.start_button, "Bắt đầu", False),
-                                      (self.dragon_button, "Bắt đầu đánh rồng", True)):
-            if session is not None and (session.config.mode == "dragon") == dragon:
+        running = session and (session.config.mode if session.config.mode in ("dragon", "dungeon") else "wave")
+        for button, label, mode in ((self.start_button, "Bắt đầu", "wave"),
+                                    (self.dragon_button, "Bắt đầu đánh rồng", "dragon"),
+                                    (self.dungeon_button, "Bắt đầu dungeon", "dungeon")):
+            if running == mode:
                 button.configure(style="Stop.TButton", text="Đang dừng…" if session.stopping else "Dừng",
                                  state="disabled" if session.stopping else "normal")
             else:
                 button.configure(style="Primary.TButton", text=label,
                                  state="disabled" if session or self.closing or self.launching else "normal")
 
-    def start(self, dragon=False):
+    def start(self, mode=None):
         if self.closing or self.launching:
             return
         try:
             config = self._remember()
-            if dragon:
-                config = replace(config, mode="dragon")
+            if mode:
+                config = replace(config, mode=mode)
             config.arguments()
             # Auto-selection could resolve to a target already owned by another
             # session. Require an explicit target when combining sessions.
@@ -578,7 +588,7 @@ class DesktopApp:
         self.session_logs.setdefault(session.process.pid, deque(maxlen=2500))
         self.session_tree.insert("", "end", iid=row, values=(config.target or "Tự chọn", MODES[config.mode],
                                                             "Chạy thử" if config.preview else "Đang chạy",
-                                                            *((0, 0) if dragon else ("–", "–")), "00:00:00"))
+                                                            *{"dragon": (0, 0), "dungeon": (0, "–")}.get(config.mode, ("–", "–")), "00:00:00"))
         self.session_tree.selection_set(row)
         self.session_tree.see(row)
         self._render_log()
@@ -629,7 +639,7 @@ class DesktopApp:
     def _count_dragon(self, line, session):
         # Count lines, not their numbers: the worker restarts at 1 after recovering LDPlayer.
         message = line.partition("s  ")[2]
-        column = ("rounds" if message.startswith("Dragon round ")
+        column = ("rounds" if message.startswith(("Dragon round ", "Dungeon round "))
                   else "salvaged" if message.startswith("Salvaged item ") else None)
         if column:
             row = str(session.process.pid)

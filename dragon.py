@@ -1,6 +1,6 @@
-"""Dungeon dragon loop: pick a dragon, collect the loot, and salvage A-grade gear in batches.
+"""Dungeon menu loop: pick a dragon or dungeon, collect any loot, and salvage A-grade gear in batches.
 
-Coordinates are 1280x720 viewport pixels measured from demo_danh_rong_ra_do.mp4.
+Coordinates are 1280x720 viewport pixels measured from demo_danh_rong_ra_do.mp4 and dungeon.mp4.
 """
 
 from dataclasses import dataclass
@@ -22,9 +22,17 @@ DRAGONS = {
     "bone": (976, 246, 1198, 288),
     "ancient": (130, 356, 408, 396),
 }
+DUNGEONS = {
+    "beginner": (184, 578, 352, 648),
+    "intermediate": (558, 578, 802, 648),
+    "expert": (944, 592, 1230, 632),
+}
+TARGETS = DRAGONS | DUNGEONS
 TEMPLATE_BOXES = {
     "list_title": (72, 36, 262, 76),
-    "detail_battle": (876, 634, 1000, 666),
+    # Crossed swords: dungeons show a map price where dragons show the word BATTLE.
+    "detail_battle": (916, 564, 970, 616),
+    "dungeon_bar": (618, 43, 750, 67),
     "loot_get": (810, 478, 876, 508),
     "bag_title": (850, 36, 1080, 74),
     "bag_tab_a": (712, 474, 800, 526),
@@ -33,7 +41,7 @@ TEMPLATE_BOXES = {
     "item_grade_a": (262, 198, 292, 236),
     "item_equip": (708, 478, 808, 508),
     "salvage_crystal": (846, 468, 890, 520),
-    **{f"dragon_{name}": box for name, box in DRAGONS.items()},
+    **{f"dragon_{name}": box for name, box in TARGETS.items()},
 }
 DRAGON_SCREENS = {"dragon_list", "dragon_detail", "dragon_loot", "bag", "bag_item"}
 STATUE_POINT = (626, 250)
@@ -85,26 +93,31 @@ class DragonVision:
         height, width = template.shape
         left, top = TEMPLATE_BOXES[name][0] + at[0], TEMPLATE_BOXES[name][1] + at[1]
         y0, x0 = max(0, top - dy), max(0, left - dx)
-        area = _gray(rgb[y0:top + height + dy, x0:left + width + dx])
+        area = _gray(rgb[y0:top + height + dy, x0:left + width + dx]).astype(np.float64)
         if area.shape[0] < height or area.shape[1] < width:
             return None
-        windows = np.lib.stride_tricks.sliding_window_view(area, (height, width))
-        mean = windows.mean(axis=(2, 3))
-        energy = np.sqrt(np.maximum(np.einsum("abij,abij->ab", windows, windows)
-                                    - mean ** 2 * height * width, 0))
+        rows, columns = area.shape[0] - height + 1, area.shape[1] - width + 1
+
+        def window_sums(values):
+            total = np.pad(values, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+            return total[height:, width:] - total[:-height, width:] - total[height:, :-width] + total[:-height, :-width]
+
+        overlap = np.fft.irfft2(np.fft.rfft2(area) * np.fft.rfft2(template, s=area.shape).conj(),
+                                s=area.shape)[:rows, :columns]
+        energy = np.sqrt(np.maximum(window_sums(area ** 2) - window_sums(area) ** 2 / template.size, 0))
         # A dimmed copy behind another panel has the same shape but less contrast. Accepting it
         # could tap a point now covered by EQUIP or SALVAGE.
-        score = np.where(energy > 0.7 * norm,
-                         np.tensordot(windows, template, axes=((2, 3), (0, 1))) / np.maximum(energy, 1), -1)
+        score = np.where(energy > 0.7 * norm, overlap / np.maximum(energy, 1), -1)
         y, x = np.unravel_index(score.argmax(), score.shape)
         if score[y, x] < threshold:
             return None
-        return int(x) + x0 - left, int(y) + y0 - top
+        return int(x) + x0 - TEMPLATE_BOXES[name][0], int(y) + y0 - TEMPLATE_BOXES[name][1]
 
     def panel(self, rgb):
         """Return (screen name, info) for a dungeon or inventory panel, or None."""
-        # Popups grow with the number of stat lines, so their buttons may move vertically.
-        if shift := self.find(rgb, "loot_get", dy=80):
+        # Popups grow with the number of stat lines and rune popups may lack other buttons,
+        # so look for GET anywhere in the lower middle of the screen.
+        if shift := self.find(rgb, "loot_get", at=(-180, 0), dx=250, dy=90):
             return "dragon_loot", DragonInfo(point=(845 + shift[0], 470 + shift[1]))
         if shift := self.find(rgb, "item_salvage", dy=60):
             state = ("ready" if self.find(rgb, "item_equip", at=shift) is not None
@@ -128,7 +141,7 @@ class DragonVision:
         if self.find(rgb, "detail_battle") is not None:
             return "dragon_detail", DragonInfo(point=(942, 625), close=DETAIL_CLOSE)
         if self.find(rgb, "list_title") is not None:
-            box = DRAGONS[self.dragon]
+            box = TARGETS[self.dragon]
             shift = self.find(rgb, f"dragon_{self.dragon}")
             point = None if shift is None else ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
             return "dragon_list", DragonInfo(point=point)
@@ -150,8 +163,9 @@ class DragonVision:
 class DragonRun:
     """Choose the next tap for the selected dragon and the periodic salvage batch."""
 
-    def __init__(self, report, *, salvage_every=10, salvage_count=10):
+    def __init__(self, report, *, salvage_every=10, salvage_count=10, kind="dragon"):
         self.report = report
+        self.kind = kind
         self.salvage_every = salvage_every
         self.salvage_count = salvage_count
         self.rounds = 0
@@ -180,6 +194,8 @@ class DragonRun:
             self.attempts += 1
             if self.salvaging and self.attempts >= 5:
                 self._finish(time, f"no response to '{name}'")
+            elif self.attempts == 5:
+                self.report(time, f"No response to '{name}' after 5 taps; still trying")
         else:
             self.attempts = 1
         self.last = ((name, point), time)
@@ -200,7 +216,7 @@ class DragonRun:
             self.fighting = False
             self.rounds += 1
             self.since_salvage += 1
-            self.report(time, f"Dragon round {self.rounds} finished")
+            self.report(time, f"{self.kind.capitalize()} round {self.rounds} finished")
 
     def home(self, time):
         self.selected = False
@@ -221,20 +237,20 @@ class DragonRun:
                 return self._tap(time, "close unknown item (BACK)", None, KEYCODE_BACK)
             return None
         if name == "dragon_loot":
-            return self._tap(time, "collect dragon item (GET)", info.point)
+            return self._tap(time, f"collect {self.kind} item (GET)", info.point)
         if name == "dragon_list":
             if self.salvaging or info.point is None:
                 if age >= 3 and self.last[0] != ("dragon missing", None):
                     self.last = ("dragon missing", None), time
-                    self.report(time, "Selected dragon was not recognized in the Dungeon list; waiting")
+                    self.report(time, f"Selected {self.kind} was not recognized in the Dungeon list; waiting")
                 return None
             self.selected = True
-            return self._tap(time, "select dragon", info.point)
+            return self._tap(time, f"select {self.kind}", info.point)
         if name == "dragon_detail":
             # Another dragon may already be open; go back and choose the configured one.
             if not self.selected:
-                return self._tap(time, "close dragon detail", info.close)
-            return self._tap(time, "start dragon Battle", info.point)
+                return self._tap(time, f"close {self.kind} detail", info.close)
+            return self._tap(time, f"start {self.kind} Battle", info.point)
         if name == "bag":
             return self._bag(time, info)
         return self._item(time, info, age)

@@ -7,15 +7,15 @@ import numpy as np
 from PIL import Image
 
 from autoplay import ALTAR_SKILL_POINT, Player, Screen, Vision
-from desktop_backend import DRAGON_NAMES, RunConfig
-from dragon import BAG_POINT, DRAGONS, STATUE_POINT, DragonInfo, DragonRun, DragonVision
+from desktop_backend import DRAGON_NAMES, DUNGEON_NAMES, RunConfig
+from dragon import BAG_POINT, DRAGONS, DUNGEONS, STATUE_POINT, TARGETS, DragonInfo, DragonRun, DragonVision
 
 FIXTURES = Path(__file__).parent / "fixtures" / "dragon"
 A_SLOT = (933, 138)
 
 
 def load(name):
-    with Image.open(FIXTURES / f"{name}.jpg") as image:
+    with Image.open(next(FIXTURES.glob(f"{name}.*"))) as image:
         return image.convert("RGB")
 
 
@@ -23,13 +23,13 @@ class DragonTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         vision = Vision(True, dragon="legendary")
-        cls.screens = {path.stem: vision.classify(load(path.stem)) for path in FIXTURES.glob("*.jpg")}
+        cls.screens = {path.stem: vision.classify(load(path.stem)) for path in FIXTURES.iterdir()}
 
-    def player(self, every=1, count=1, **options):
+    def player(self, every=1, count=1, kind="dragon", **options):
         self.log = []
-        return Player("dragon", lambda time, message: self.log.append(message), watch_ads=False,
+        return Player(kind, lambda time, message: self.log.append(message), watch_ads=False,
                       dragon=DragonRun(lambda time, message: self.log.append(message),
-                                       salvage_every=every, salvage_count=count), **options)
+                                       kind=kind, salvage_every=every, salvage_count=count), **options)
 
     def show(self, player, screen, seconds=1.5):
         """Feed one unchanged screen and return the names of all taps it caused."""
@@ -56,10 +56,14 @@ class DragonTests(unittest.TestCase):
         self.assertEqual(names, {
             "home": "home", "list": "dragon_list", "detail": "dragon_detail", "battle": "battle",
             "loot": "dragon_loot", "bag_all": "bag", "bag_a": "bag", "bag_empty": "bag",
-            "bag_dimmed": names["bag_dimmed"], "item": "bag_item", "item_confirm": "bag_item"})
+            "bag_dimmed": names["bag_dimmed"], "item": "bag_item", "item_confirm": "bag_item",
+            "dungeon_detail": "dragon_detail", "dungeon_wave": "battle", "dungeon_boss": "battle",
+            "dungeon_home": "home"})
         # Its A tab lies under the EQUIP button of the opening item panel.
         self.assertNotEqual(names["bag_dimmed"], "bag")
         self.assertTrue(self.screens["battle"].boss_visible)
+        self.assertFalse(self.screens["dungeon_wave"].boss_visible)
+        self.assertTrue(self.screens["dungeon_boss"].boss_visible)
         self.assertFalse(self.screens["bag_all"].dragon.tab_a)
         self.assertEqual(self.screens["bag_a"].dragon.items[0], A_SLOT)
         self.assertEqual(self.screens["bag_empty"].dragon.items, ())
@@ -69,7 +73,8 @@ class DragonTests(unittest.TestCase):
     def test_every_dragon_is_recognized_only_at_its_own_button(self):
         rgb = np.asarray(load("list"), dtype=np.int16)
         self.assertEqual(tuple(DRAGONS), DRAGON_NAMES)
-        for name in DRAGONS:
+        self.assertEqual(tuple(DUNGEONS), DUNGEON_NAMES)
+        for name in TARGETS:
             self.assertIsNotNone(DragonVision(name).panel(rgb)[1].point, name)
         blank = rgb.copy()
         left, top, right, bottom = DRAGONS["bone"]
@@ -148,6 +153,32 @@ class DragonTests(unittest.TestCase):
             self.assertEqual([a.point for a in actions].count(ALTAR_SKILL_POINT), 1)
             self.assertEqual({a.slot for a in actions}, {"altar", 0})
 
+    def test_dungeon_continues_without_loot_and_collects_it_when_dropped(self):
+        player = self.player(every=0, kind="dungeon", boss_altar_skill=True, disabled_skills={"smith", *range(11)})
+        dungeon_list = Screen("dragon_list", dragon=DragonVision("intermediate").panel(
+            np.asarray(load("list"), dtype=np.int16))[1])
+        for loot in (False, True, False):
+            self.assertEqual(self.names(player, "dungeon_home"), ["open Dungeon"])
+            self.assertEqual([a.point for a in self.show(player, dungeon_list)], [(680, 613)])
+            self.assertEqual(self.names(player, "dungeon_detail"), ["start dungeon Battle"])
+            self.assertEqual(self.names(player, "dungeon_wave"), [])
+            self.assertEqual(self.names(player, "dungeon_boss"), ["cast altar skill"])
+            if loot:
+                self.assertEqual(self.names(player, "loot"), ["collect dungeon item (GET)"])
+        self.show(player, "dungeon_home")
+        self.assertEqual(self.log[-1], "Dungeon round 3 finished")
+
+    def test_get_is_found_in_other_popup_layouts(self):
+        rgb = np.asarray(load("loot"), dtype=np.int16)
+        button = rgb[415:516, 758:932].copy()
+        for x, y in ((553, 415), (500, 470), (758, 350)):
+            moved = rgb.copy()
+            moved[415:516, 340:932] = (95, 85, 75)
+            moved[y:y + 101, x:x + 174] = button
+            name, info = DragonVision("green").panel(moved)
+            self.assertEqual(name, "dragon_loot")
+            self.assertLessEqual(max(abs(info.point[0] - x - 87), abs(info.point[1] - y - 55)), 6)
+
     def test_captcha_pauses_and_dragon_screen_resumes(self):
         player = self.player(auto_captcha=True)
         self.show(player, "home")
@@ -170,6 +201,10 @@ class DragonTests(unittest.TestCase):
         self.assertNotIn("--boss-skills", args)
         self.assertNotIn("hero-1", args)
         self.assertEqual(RunConfig.from_dict({"mode": "dragon", "dragon": "x"}).dragon, "legendary")
+        dungeon = RunConfig(mode="dungeon", dungeon="expert", dragon_disabled_skills="hero-2").arguments()
+        self.assertIn("--dungeon expert", " ".join(dungeon))
+        self.assertIn("hero-2", dungeon)
+        self.assertNotIn("--salvage-every", dungeon)
         config.salvage_count = "0"
         self.assertRaises(ValueError, config.arguments)
         self.assertNotIn("--dragon", RunConfig().arguments())
