@@ -22,6 +22,7 @@ from ad_closer import AdCloser, CloseVideoDetector, KEYCODE_BACK
 from battle_capture import BattleFrameStream
 from bluestacks_captcha import TOP_FALLBACK, watch_target
 from captcha import VIEWPORT
+from dragon import DRAGONS, DRAGON_SCREENS, DragonInfo, DragonRun, DragonVision
 from emulator import (
     AD_OVERLAY_PACKAGES,
     adb_run,
@@ -127,7 +128,7 @@ SKILL_SLOTS = tuple(f"archer-{i}" for i in range(1, len(ARCHER_SKILLS) + 1)) + H
 CONFIGURABLE_SKILL_SLOTS = ("smith", *SKILL_SLOTS)
 GAME_SCREENS = {"home", "gold", "replay_menu", "battle", "skip"}
 HERO_MENUS = {"hero_detail", "hero_list"}
-RETURN_SCREENS = GAME_SCREENS | HERO_MENUS | {"victory", "defeat", "tower", "castles", "captcha"}
+RETURN_SCREENS = GAME_SCREENS | HERO_MENUS | DRAGON_SCREENS | {"victory", "defeat", "tower", "castles", "captcha"}
 AD_CLOSE_SCREENS = {
     "reward_granted",
     "ad_close_video",
@@ -255,6 +256,7 @@ class Screen:
     hero_entry: tuple[int, int] | None = None
     close_point: tuple[int, int] | None = None
     bulk_point: tuple[int, int] | None = None
+    dragon: DragonInfo | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -263,7 +265,7 @@ class SkillAction(Action):
 
 
 class Vision:
-    def __init__(self, upgrade_tower=True, *, skip_tier=0, track_boss=False, hero_point=None):
+    def __init__(self, upgrade_tower=True, *, skip_tier=0, track_boss=False, hero_point=None, dragon=None):
         self.skip_tier = skip_tier
         self.track_boss = track_boss
         atlas_path = Path(__file__).with_name("play_templates.npz")
@@ -285,6 +287,7 @@ class Vision:
         self.ad_closer = AdCloser(atlas_path)
         self.close_video = CloseVideoDetector()
         self.hero_vision = HeroVision(hero_point) if hero_point is not None else None
+        self.dragon = DragonVision(dragon) if dragon is not None else None
         self.tower = None
         if upgrade_tower:
             from tower_vision import TowerVision
@@ -667,6 +670,9 @@ class Vision:
             return Screen("victory")
         if any(self.matches(rgb, "defeat", dy) for dy in (0, -1, 1, -2, 2, -3, 3)):
             return Screen("defeat")
+        # The bright HUD rules out every panel, so battle frames skip this search.
+        if self.dragon is not None and not self.matches(rgb, "hud") and (dragon_panel := self.dragon.panel(rgb)):
+            return Screen(dragon_panel[0], dragon=dragon_panel[1])
         if self.hero_vision is not None and (hero_panel := self.hero_vision.panel(rgb)):
             return Screen(**hero_panel)
         panel = self.tower.panel(rgb) if self.tower is not None else None
@@ -707,7 +713,9 @@ class Vision:
         speed_offsets = tuple(dy for dy in hud_offsets if self.matches(rgb, "speed", dy))
         if speed_offsets:
             wave_visible = any(self.matches(rgb, "wave", dy) for dy in speed_offsets)
-            boss_visible = (self.track_boss or not wave_visible) and self.matches_boss(rgb)
+            # Dungeon battles have no WAVE label; the dragon's own name replaces the BOSS bar.
+            boss_visible = (not wave_visible if self.dragon is not None else
+                            (self.track_boss or not wave_visible) and self.matches_boss(rgb))
             if not (wave_visible or boss_visible):
                 return Screen("unknown")
             archers = [index for index, (_, x, bar_y, _) in enumerate(ARCHER_SKILLS)
@@ -790,6 +798,7 @@ class Player:
         boss_altar_skill=False,
         hero_upgrade=None,
         auto_replay_on_loss=False,
+        dragon=None,
     ):
         if mode in {"skip", "skip10", "skip20", "skip30"}:
             mode_tier = SKIP_GEM_THRESHOLD if mode == "skip" else int(mode[4:])
@@ -814,6 +823,7 @@ class Player:
         self.report = report
         self.tower = tower
         self.hero_upgrade = hero_upgrade
+        self.dragon = dragon
         self.auto_captcha = auto_captcha
         self.watch_ads = watch_ads
         self.screen = "unknown"
@@ -1009,6 +1019,11 @@ class Player:
                 return None
             self.report(time, "Game screen restored: resumed")
             self.paused = False
+        if self.dragon is not None:
+            if name == "battle":
+                self.dragon.battle()
+            elif name in {"home", "gold", "dragon_loot"} and age >= self.menu_delay:
+                self.dragon.round_ended(time)
         if (name == "defeat" and self.mode == "wave" and self.auto_replay_on_loss
                 and not self.defeat_counted):
             self.defeat_counted = True
@@ -1096,6 +1111,9 @@ class Player:
                         return action
             else:
                 self.hero_upgrade.suspend()
+        if self.dragon is not None and name in DRAGON_SCREENS | {"unknown"} and age >= self.menu_delay:
+            if (action := self.dragon.feed(time, screen, age)) or name != "unknown":
+                return action
         if name == "unknown" and age >= 3 and not self.wait_notified:
             self.report(time, "Unknown screen: waiting for the main screen or a battle")
             self.wait_notified = True
@@ -1169,6 +1187,8 @@ class Player:
                     self.report(time, "Hero balance or slot could not be verified on Home. Continuing autoplay.")
                 self.skills_used.clear()
                 self.boss_altar_used = False
+                if self.dragon is not None:
+                    return self.dragon.home(time)
                 if self.mode == "wave":
                     self.defeat_counted = False
                     action = Action("start next Battle", (1191, 648))
@@ -1549,6 +1569,7 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
     disabled_skills = {slot if slot == "smith" else SKILL_SLOTS.index(slot)
                        for slot in (getattr(args, "disabled_skills", None) or ())}
     boss_altar_skill = bool(getattr(args, "boss_altar_skill", False))
+    dragon = args.dragon if args.mode == "dragon" else None
     player = Player(
         args.mode,
         report,
@@ -1563,12 +1584,15 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
         boss_altar_skill=boss_altar_skill,
         hero_upgrade=hero_upgrade,
         auto_replay_on_loss=getattr(args, "auto_replay_on_loss", False),
+        dragon=DragonRun(report, salvage_every=args.salvage_every,
+                         salvage_count=args.salvage_count) if dragon else None,
     )
     vision = Vision(
         True,
         skip_tier=skip_tier if is_wave_mode else 0,
         track_boss=boss_skill is not None or bool(boss_skills - disabled_skills) or boss_altar_skill,
         hero_point=hero_point,
+        dragon=dragon,
     )
     prefix = "TAP" if args.tap else "PREVIEW"
     if args.video:
@@ -1889,7 +1913,14 @@ def parse_hero_upgrade(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--video", type=Path, help="preview decisions on a recorded MP4")
-    parser.add_argument("--mode", choices=("wave", "replay", "skip", "skip10", "skip20", "skip30"), default="wave")
+    parser.add_argument("--mode", choices=("wave", "replay", "skip", "skip10", "skip20", "skip30", "dragon"), default="wave")
+    parser.add_argument("--dragon", choices=tuple(DRAGONS), default="legendary",
+                        help="Dungeon dragon for --mode dragon (default: legendary); the BOSS skill and "
+                             "Altar options then apply to the dragon")
+    parser.add_argument("--salvage-every", type=int, default=10, metavar="ROUNDS",
+                        help="salvage A-grade equipment after this many dragon rounds, 0 = never (default: 10)")
+    parser.add_argument("--salvage-count", type=int, default=10, metavar="ITEMS",
+                        help="items to salvage each time (default: 10)")
     parser.add_argument("--auto-replay-on-loss", action=argparse.BooleanOptionalAction, default=False,
                         help="switch Wave/Skip to Replay after more than 3 consecutive defeats")
     parser.add_argument("--boss-skill", choices=SKILL_SLOTS, metavar="SLOT",
@@ -1963,6 +1994,8 @@ def main():
     ):
         if value is not None and value < 1:
             parser.error(f"{flag_name} must be >= 1")
+    if args.salvage_every < 0 or args.salvage_count < 1:
+        parser.error("--salvage-every must be >= 0 and --salvage-count must be >= 1")
     if args.seconds < 0 or (args.index is not None and args.index < 0):
         parser.error("--seconds and --index must be nonnegative")
 

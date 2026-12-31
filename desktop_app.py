@@ -23,7 +23,10 @@ INK = "#18253c"
 MUTED = "#66758b"
 BLUE = "#2563eb"
 NAVY = "#142139"
-MODES = {"wave": "Đánh Wave", "replay": "Replay 100%", "skip10": "Skip 10", "skip20": "Skip 20", "skip30": "Skip 30"}
+MODES = {"wave": "Đánh Wave", "replay": "Replay 100%", "skip10": "Skip 10", "skip20": "Skip 20", "skip30": "Skip 30",
+         "dragon": "Đánh rồng"}
+DRAGONS = {"Green Dragon": "green", "Black Dragon": "black", "Red Dragon": "red", "Sin": "sin",
+           "Legendary Dragon": "legendary", "Bone Dragon": "bone", "Ancient Dragon": "ancient"}
 UPGRADES = {"Không nâng cấp": "none", "Nâng Hero": "hero", "Nâng Tháp": "tower"}
 TARGETS = {"Tự chọn cửa sổ": "auto", "Tên instance": "instance", "Chỉ số instance": "index", "Serial ADB": "serial"}
 EMULATORS = {"BlueStacks 5": "bluestacks", "LDPlayer 9": "ldplayer"}
@@ -184,6 +187,9 @@ class DesktopApp:
         self.connection_tab = advanced
         self.notebook.add(general, text="Thiết lập thao tác")
         self.notebook.add(boss, text="Kỹ năng Boss")
+        dragon = ttk.Frame(self.notebook, padding=(18, 12))
+        self.dragon_tab = dragon
+        self.notebook.add(dragon, text="Đánh rồng")
         self.notebook.add(advanced, text="Kết nối nâng cao")
         general.columnconfigure(0, weight=1)
         general.columnconfigure(1, weight=1)
@@ -258,6 +264,41 @@ class DesktopApp:
         self.boss_altar_check.pack(anchor="w")
         ttk.Label(boss, text="Altar bấm một lần khi Boss xuất hiện; Smith vẫn cần HP dưới 50%.",
                   style="Muted.TLabel", wraplength=760, justify="left").pack(anchor="w", pady=(2, 0))
+
+        ttk.Label(dragon, text="Rồng và rã đồ", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(dragon, text="Dùng khi chọn chế độ Đánh rồng ở tab Thiết lập thao tác.",
+                  style="Muted.TLabel").pack(anchor="w", pady=(4, 8))
+        dragon_row = ttk.Frame(dragon)
+        dragon_row.pack(anchor="w", pady=(0, 4))
+        self.dragon_choice = tk.StringVar()
+        ttk.Label(dragon_row, text="Loại rồng").pack(side="left", padx=(0, 6))
+        dragon_combo = ttk.Combobox(dragon_row, textvariable=self.dragon_choice, values=list(DRAGONS),
+                                    state="readonly", width=18)
+        dragon_combo.pack(side="left", padx=(0, 14))
+        dragon_combo.bind("<<ComboboxSelected>>", lambda event: self.variables["dragon"].set(
+            DRAGONS[self.dragon_choice.get()]))
+        for name, label, minimum in (("salvage_every", "Rã đồ sau mỗi (lượt)", 0),
+                                     ("salvage_count", "Số đồ rã mỗi lần", 1)):
+            ttk.Label(dragon_row, text=label).pack(side="left", padx=(0, 6))
+            ttk.Spinbox(dragon_row, from_=minimum, to=200, textvariable=self.variables[name], width=4).pack(
+                side="left", padx=(0, 14))
+        ttk.Label(dragon, text="Chỉ rã trang bị bậc A chưa mặc trong túi, kể cả món đã có từ trước; "
+                  "không khôi phục được. 0 lượt = không rã.", style="Muted.TLabel", wraplength=760,
+                  justify="left").pack(anchor="w", pady=(0, 8))
+        self.dragon_skill_enabled = {slot: tk.BooleanVar(value=True) for slot in SKILL_LABELS}
+        self.dragon_skill_checks = {}
+        dragon_grid = ttk.Frame(dragon)
+        dragon_grid.pack(fill="x")
+        for index, (slot, label) in enumerate(SKILL_LABELS.items()):
+            dragon_grid.columnconfigure(index % 4, weight=1, uniform="skill")
+            check = ttk.Checkbutton(dragon_grid, text=f"Dùng {label}", variable=self.dragon_skill_enabled[slot])
+            check.grid(row=index // 4, column=index % 4, sticky="w")
+            self.dragon_skill_checks[slot] = check
+        self.dragon_altar_check = ttk.Checkbutton(dragon, text="Dùng Altar skill lên rồng",
+                                                 variable=self.variables["dragon_altar_skill"])
+        self.dragon_altar_check.pack(anchor="w", pady=(6, 0))
+        ttk.Label(dragon, text="Altar bấm một lần khi rồng xuất hiện; Smith vẫn cần HP dưới 50%.",
+                  style="Muted.TLabel").pack(anchor="w", pady=(2, 0))
 
         advanced.columnconfigure(1, weight=1)
         ttk.Label(advanced, text="Chọn giả lập", style="Title.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 8))
@@ -337,6 +378,8 @@ class DesktopApp:
         config.boss_skill = ""
         config.boss_skills = ",".join(slot for slot in SKILL_LABELS if self.skill_boss[slot].get())
         config.disabled_skills = ",".join(slot for slot in SKILL_LABELS if not self.skill_enabled[slot].get())
+        config.dragon_disabled_skills = ",".join(slot for slot in SKILL_LABELS
+                                                 if not self.dragon_skill_enabled[slot].get())
         return config
 
     def _remember(self):
@@ -352,9 +395,12 @@ class DesktopApp:
         self.target_choice.set(next(name for name, code in TARGETS.items() if code == config.target_kind))
         selected = set(skill_slots(config.boss_skills)) | {config.boss_skill}
         disabled = set(skill_slots(config.disabled_skills))
+        self.dragon_choice.set(next(name for name, code in DRAGONS.items() if code == config.dragon))
+        dragon_disabled = set(skill_slots(config.dragon_disabled_skills))
         for slot in SKILL_LABELS:
             self.skill_enabled[slot].set(slot not in disabled)
             self.skill_boss[slot].set(slot in selected)
+            self.dragon_skill_enabled[slot].set(slot not in dragon_disabled)
         self._skill_changed()
         self._upgrade_changed()
         self._target_changed()

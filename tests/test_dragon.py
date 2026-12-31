@@ -1,0 +1,179 @@
+"""Dragon mode against frames from the user's demo video; no emulator access."""
+
+from pathlib import Path
+import unittest
+
+import numpy as np
+from PIL import Image
+
+from autoplay import ALTAR_SKILL_POINT, Player, Screen, Vision
+from desktop_backend import DRAGON_NAMES, RunConfig
+from dragon import BAG_POINT, DRAGONS, STATUE_POINT, DragonInfo, DragonRun, DragonVision
+
+FIXTURES = Path(__file__).parent / "fixtures" / "dragon"
+A_SLOT = (933, 138)
+
+
+def load(name):
+    with Image.open(FIXTURES / f"{name}.jpg") as image:
+        return image.convert("RGB")
+
+
+class DragonTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        vision = Vision(True, dragon="legendary")
+        cls.screens = {path.stem: vision.classify(load(path.stem)) for path in FIXTURES.glob("*.jpg")}
+
+    def player(self, every=1, count=1, **options):
+        self.log = []
+        return Player("dragon", lambda time, message: self.log.append(message), watch_ads=False,
+                      dragon=DragonRun(lambda time, message: self.log.append(message),
+                                       salvage_every=every, salvage_count=count), **options)
+
+    def show(self, player, screen, seconds=1.5):
+        """Feed one unchanged screen and return the names of all taps it caused."""
+        screen = self.screens[screen] if isinstance(screen, str) else screen
+        actions = []
+        for _ in range(round(seconds / 0.2)):
+            self.time = getattr(self, "time", 0) + 0.2
+            if action := player.feed(self.time, screen):
+                actions.append(action)
+        return actions
+
+    def names(self, *args):
+        return [action.name for action in self.show(*args)]
+
+    def fight(self, player):
+        self.assertEqual(self.show(player, "home")[0].point, STATUE_POINT)
+        self.assertEqual([a.point for a in self.show(player, "list")], [(680, 265)])
+        self.assertEqual(self.names(player, "detail"), ["start dragon Battle"])
+        self.show(player, "battle")
+        self.assertEqual(self.names(player, "loot"), ["collect dragon item (GET)"])
+
+    def test_video_screens(self):
+        names = {key: screen.name for key, screen in self.screens.items()}
+        self.assertEqual(names, {
+            "home": "home", "list": "dragon_list", "detail": "dragon_detail", "battle": "battle",
+            "loot": "dragon_loot", "bag_all": "bag", "bag_a": "bag", "bag_empty": "bag",
+            "bag_dimmed": names["bag_dimmed"], "item": "bag_item", "item_confirm": "bag_item"})
+        # Its A tab lies under the EQUIP button of the opening item panel.
+        self.assertNotEqual(names["bag_dimmed"], "bag")
+        self.assertTrue(self.screens["battle"].boss_visible)
+        self.assertFalse(self.screens["bag_all"].dragon.tab_a)
+        self.assertEqual(self.screens["bag_a"].dragon.items[0], A_SLOT)
+        self.assertEqual(self.screens["bag_empty"].dragon.items, ())
+        self.assertEqual((self.screens["item"].dragon.grade_a, self.screens["item"].dragon.state), (True, "ready"))
+        self.assertEqual(self.screens["item_confirm"].dragon.state, "confirm")
+
+    def test_every_dragon_is_recognized_only_at_its_own_button(self):
+        rgb = np.asarray(load("list"), dtype=np.int16)
+        self.assertEqual(tuple(DRAGONS), DRAGON_NAMES)
+        for name in DRAGONS:
+            self.assertIsNotNone(DragonVision(name).panel(rgb)[1].point, name)
+        blank = rgb.copy()
+        left, top, right, bottom = DRAGONS["bone"]
+        blank[top:bottom, left:right] = 40
+        self.assertIsNone(DragonVision("bone").panel(blank)[1].point)
+
+    def test_other_grades_are_not_accepted(self):
+        rgb = np.asarray(load("item"), dtype=np.int16)
+        for channels in ((1, 0, 2), (1, 0, 0), (1, 1, 0)):  # magenta S, red L, yellow E
+            changed = rgb.copy()
+            changed[198:236, 262:292] = changed[198:236, 262:292][:, :, channels]
+            self.assertFalse(DragonVision("green").panel(changed)[1].grade_a)
+
+    def test_full_cycle_salvages_requested_count_then_fights_again(self):
+        player = self.player()
+        self.fight(player)
+        self.assertEqual(self.show(player, "home")[0].point, BAG_POINT)
+        self.assertEqual(self.names(player, "bag_all"), ["show A-grade items"])
+        self.assertEqual([a.point for a in self.show(player, "bag_a")], [A_SLOT])
+        self.assertEqual(self.names(player, "item"), ["salvage item"])
+        self.assertEqual(self.names(player, "item_confirm"), ["confirm salvage"])
+        self.assertEqual(self.names(player, "bag_empty"), ["close inventory"])
+        self.assertIn("Salvaged item 1/1", self.log)
+        self.fight(player)
+
+    def test_interval_and_zero_disable(self):
+        player = self.player(every=2)
+        self.fight(player)
+        self.fight(player)
+        self.assertEqual(self.show(player, "home")[0].point, BAG_POINT)
+        player = self.player(every=0)
+        for _ in range(3):
+            self.fight(player)
+
+    def open_item(self, player):
+        self.fight(player)
+        for screen in ("home", "bag_all", "bag_a"):
+            self.show(player, screen)
+
+    def test_wrong_grade_or_equipped_item_is_closed_and_skipped(self):
+        for info in (DragonInfo((495, 495), (1027, 166), grade_a=False, state="ready"),
+                     DragonInfo((495, 495), (1027, 166), grade_a=True, state="")):
+            player = self.player()
+            self.open_item(player)
+            self.assertEqual(set(self.names(player, Screen("bag_item", dragon=info), 7)), {"close item"})
+            self.assertNotIn(A_SLOT, [a.point for a in self.show(player, "bag_a")])
+
+    def test_rune_loss_turns_salvage_off(self):
+        player = self.player(count=5)
+        self.open_item(player)
+        self.show(player, "item")
+        self.show(player, "item_confirm")
+        info = self.screens["bag_a"].dragon
+        changed = Screen("bag", dragon=DragonInfo(close=info.close, tab_a=True, items=info.items,
+                                                  gear_count=info.gear_count, rune_count=~info.rune_count))
+        self.assertEqual(self.names(player, changed), ["close inventory"])
+        self.fight(player)
+        self.fight(player)
+
+    def test_unconfirmed_salvage_stops_after_three_tries(self):
+        player = self.player()
+        self.open_item(player)
+        for _ in range(3):
+            self.assertEqual(self.names(player, "item"), ["salvage item"])
+            self.assertEqual(self.names(player, "item_confirm"), ["confirm salvage"])
+            last = self.names(player, "bag_a")
+        self.assertEqual(last, ["close inventory"])
+
+    def test_altar_once_per_dragon_and_disabled_skills(self):
+        disabled = set(range(1, 11))
+        player = self.player(every=0, boss_altar_skill=True, disabled_skills=disabled)
+        battle = Screen("battle", ready=tuple(range(11)), boss_visible=True)
+        for _ in range(2):
+            self.show(player, "home")
+            actions = self.show(player, battle, 3)
+            self.assertEqual([a.point for a in actions].count(ALTAR_SKILL_POINT), 1)
+            self.assertEqual({a.slot for a in actions}, {"altar", 0})
+
+    def test_captcha_pauses_and_dragon_screen_resumes(self):
+        player = self.player(auto_captcha=True)
+        self.show(player, "home")
+        self.show(player, "list")
+        self.show(player, "detail")
+        self.assertEqual(self.names(player, Screen("captcha")), [])
+        self.assertTrue(player.paused)
+        self.assertEqual(self.names(player, "list"), ["select dragon"])
+        self.assertFalse(player.paused)
+
+    def test_desktop_arguments_use_the_dragon_page(self):
+        config = RunConfig(mode="dragon", dragon="bone", dragon_disabled_skills="hero-2,smith",
+                           dragon_altar_skill=True, boss_skills="hero-9", disabled_skills="hero-1",
+                           salvage_every="7", salvage_count="3")
+        args = config.arguments()
+        text = " ".join(args)
+        for expected in ("--mode dragon", "--dragon bone", "--salvage-every 7", "--salvage-count 3",
+                         "--disabled-skills hero-2 smith", "--boss-altar-skill"):
+            self.assertIn(expected, text)
+        self.assertNotIn("--boss-skills", args)
+        self.assertNotIn("hero-1", args)
+        self.assertEqual(RunConfig.from_dict({"mode": "dragon", "dragon": "x"}).dragon, "legendary")
+        config.salvage_count = "0"
+        self.assertRaises(ValueError, config.arguments)
+        self.assertNotIn("--dragon", RunConfig().arguments())
+
+
+if __name__ == "__main__":
+    unittest.main()

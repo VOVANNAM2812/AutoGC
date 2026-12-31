@@ -18,6 +18,8 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BOSS_SKILL_SLOTS = tuple(f"archer-{index}" for index in range(1, 3)) + tuple(
     f"hero-{index}" for index in range(1, 10))
 CONFIGURABLE_SKILL_SLOTS = ("smith", *BOSS_SKILL_SLOTS)
+PLAY_MODES = ("wave", "replay", "skip10", "skip20", "skip30", "dragon")
+DRAGON_NAMES = ("green", "black", "red", "sin", "legendary", "bone", "ancient")
 
 
 def skill_slots(value):
@@ -41,6 +43,11 @@ class RunConfig:
     boss_skills: str = ""
     disabled_skills: str = ""
     boss_altar_skill: bool = False
+    dragon: str = "legendary"
+    dragon_disabled_skills: str = ""
+    dragon_altar_skill: bool = False
+    salvage_every: str = "10"
+    salvage_count: str = "10"
     upgrade: str = "none"
     hero_slot: str = "3"
     gems: str = "50"
@@ -59,7 +66,7 @@ class RunConfig:
             raise ValueError("Loại giả lập không hợp lệ.")
         if self.target_kind not in ("auto", "instance", "index", "serial"):
             raise ValueError("Cách chọn giả lập không hợp lệ.")
-        if self.mode not in ("wave", "replay", "skip10", "skip20", "skip30"):
+        if self.mode not in PLAY_MODES:
             raise ValueError("Chế độ chạy không hợp lệ.")
         seconds = self._number(self.seconds, "Thời gian chạy", minimum=0)
         args = ["--emulator", self.emulator, "--mode", self.mode, "--seconds", str(seconds)]
@@ -77,18 +84,28 @@ class RunConfig:
             args.append("--tap")
         for name, enabled in (("ads", self.ads), ("auto-captcha", self.captcha), ("humanize", self.humanize)):
             args.append(f"--{'' if enabled else 'no-'}{name}")
+        dragon = self.mode == "dragon"
+        if dragon:
+            if self.dragon not in DRAGON_NAMES:
+                raise ValueError("Loại rồng không hợp lệ.")
+            args.extend(["--dragon", self.dragon,
+                         "--salvage-every", str(self._number(self.salvage_every, "Số lượt giữa mỗi lần rã", minimum=0)),
+                         "--salvage-count", str(self._number(self.salvage_count, "Số đồ rã mỗi lần", minimum=1))])
         if self.boss_skill not in ("", *BOSS_SKILL_SLOTS):
             raise ValueError("Skill dành cho Boss phải là archer-1, archer-2 hoặc hero-1 đến hero-9.")
-        if self.boss_skill:
+        if self.boss_skill and not dragon:
             args.extend(["--boss-skill", self.boss_skill])
-        for name, label in (("boss_skills", "Skill chỉ dùng khi Boss"),
-                            ("disabled_skills", "Skill không dùng")):
-            selected = skill_slots(getattr(self, name))
+        # Dragon mode has its own skill page; the wave/Boss choices stay untouched.
+        for name, value, label in (("boss_skills", "" if dragon else self.boss_skills, "Skill chỉ dùng khi Boss"),
+                                   ("disabled_skills", self.dragon_disabled_skills if dragon
+                                    else self.disabled_skills, "Skill không dùng")):
+            selected = skill_slots(value)
             if any(slot not in CONFIGURABLE_SKILL_SLOTS for slot in selected):
                 raise ValueError(f"{label} phải là smith, archer-1/2 hoặc hero-1 đến hero-9.")
             if selected:
                 args.extend([f"--{name.replace('_', '-')}", *selected])
-        args.append("--boss-altar-skill" if self.boss_altar_skill else "--no-boss-altar-skill")
+        altar = self.dragon_altar_skill if dragon else self.boss_altar_skill
+        args.append("--boss-altar-skill" if altar else "--no-boss-altar-skill")
         if self.upgrade not in ("none", "hero", "tower"):
             raise ValueError("Kiểu nâng cấp không hợp lệ.")
         if self.upgrade != "none":
@@ -126,12 +143,13 @@ class RunConfig:
                   if name in defaults and type(value) is type(defaults[name])}
         for name, choices in (("emulator", ("bluestacks", "ldplayer")),
                               ("target_kind", ("auto", "instance", "index", "serial")),
-                              ("mode", ("wave", "replay", "skip10", "skip20", "skip30")),
+                              ("mode", PLAY_MODES),
+                              ("dragon", DRAGON_NAMES),
                               ("upgrade", ("none", "hero", "tower")),
                               ("boss_skill", ("", *BOSS_SKILL_SLOTS))):
             if values.get(name, defaults[name]) not in choices:
                 values.pop(name, None)
-        for name in ("boss_skills", "disabled_skills"):
+        for name in ("boss_skills", "disabled_skills", "dragon_disabled_skills"):
             values[name] = ",".join(slot for slot in skill_slots(values.get(name, ""))
                                     if slot in CONFIGURABLE_SKILL_SLOTS)
         return cls(**values)
