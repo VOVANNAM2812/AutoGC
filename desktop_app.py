@@ -341,8 +341,9 @@ class DesktopApp:
         self.stop_all_button.pack(side="right", padx=8)
         session_table = ttk.Frame(session_box)
         session_table.pack(fill="x", pady=(6, 0))
-        self.session_tree = ttk.Treeview(session_table, columns=("target", "mode", "state", "time"), show="headings", height=2, selectmode="browse")
-        for name, label, width in (("target", "Giả lập", 220), ("mode", "Chế độ", 140), ("state", "Trạng thái", 145), ("time", "Thời gian", 95)):
+        self.session_tree = ttk.Treeview(session_table, columns=("target", "mode", "state", "rounds", "salvaged", "time"), show="headings", height=2, selectmode="browse")
+        for name, label, width in (("target", "Giả lập", 150), ("mode", "Chế độ", 130), ("state", "Trạng thái", 130),
+                                   ("rounds", "Lượt rồng", 95), ("salvaged", "Đồ đã rã", 95), ("time", "Thời gian", 95)):
             self.session_tree.heading(name, text=label)
             self.session_tree.column(name, width=width, minwidth=70, stretch=True)
         self.session_tree.pack(side="left", fill="x", expand=True)
@@ -576,7 +577,8 @@ class DesktopApp:
         self.rows[row] = session
         self.session_logs.setdefault(session.process.pid, deque(maxlen=2500))
         self.session_tree.insert("", "end", iid=row, values=(config.target or "Tự chọn", MODES[config.mode],
-                                                            "Chạy thử" if config.preview else "Đang chạy", "00:00:00"))
+                                                            "Chạy thử" if config.preview else "Đang chạy",
+                                                            *((0, 0) if dragon else ("–", "–")), "00:00:00"))
         self.session_tree.selection_set(row)
         self.session_tree.see(row)
         self._render_log()
@@ -624,6 +626,15 @@ class DesktopApp:
             if self.follow.get():
                 self.log_text.see("end")
 
+    def _count_dragon(self, line, session):
+        # Count lines, not their numbers: the worker restarts at 1 after recovering LDPlayer.
+        message = line.partition("s  ")[2]
+        column = ("rounds" if message.startswith("Dragon round ")
+                  else "salvaged" if message.startswith("Salvaged item ") else None)
+        if column:
+            row = str(session.process.pid)
+            self.session_tree.set(row, column, int(self.session_tree.set(row, column)) + 1)
+
     def _render_log(self):
         selected = self._selected_session()
         if self.log_filter.get():
@@ -658,6 +669,7 @@ class DesktopApp:
                 break
             if kind == "log":
                 self._log(value, source)
+                self._count_dragon(value, source)
             elif kind == "launch_progress":
                 self._log(value)
                 self.status.set(value)

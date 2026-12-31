@@ -145,6 +145,15 @@ class DesktopAppTests(unittest.TestCase):
                 self.assertTrue(buttons[mode].cget("text").startswith("Bắt đầu"))
                 self.assertFalse(buttons[other].instate(["disabled"]))
         self.assertEqual(len(started), 2)
+        # The second "round 1" follows an LDPlayer recovery inside the same session.
+        for line in (" 12.89s  Dragon round 1 finished", " 20.00s  Dragon round 2 finished",
+                     " 25.10s  Salvaged item 1/10", " 26.00s  Salvage finished: 1/10 item(s) (x)",
+                     "300.00s  Dragon round 1 finished"):
+            self.app.events.put(("log", started[0], line))
+        self.app._tick()
+        tree = self.app.session_tree
+        self.assertEqual([tree.set("1", name) for name in ("rounds", "salvaged")], [3, 1])
+        self.assertEqual([tree.set("2", name) for name in ("rounds", "salvaged")], ["–", "–"])
 
     def test_empty_discovery_updates_status_and_keeps_selection(self):
         self.app._load(RunConfig(target_kind="instance", target="Pie64_1"))
