@@ -83,6 +83,19 @@ class DesktopAppTests(unittest.TestCase):
         self.assertFalse(self.app.skill_boss_checks["hero-5"].instate(["disabled"]))
         self.assertTrue(self.app.skill_boss["hero-5"].get())
 
+    def test_dragon_page_keeps_its_own_boss_only_choices(self):
+        self.app.dragon_boss_checks["hero-4"].invoke()
+        self.app.dragon_boss_checks["hero-5"].invoke()
+        self.app.dragon_skill_checks["hero-5"].invoke()
+        self.assertTrue(self.app.dragon_boss_checks["hero-5"].instate(["disabled"]))
+        config = self.app._config()
+        self.assertEqual((config.dragon_boss_skills, config.dragon_disabled_skills), ("hero-4,hero-5", "hero-5"))
+        self.assertEqual((config.boss_skills, config.disabled_skills), ("", ""))
+        self.app._load(RunConfig())
+        self.assertFalse(self.app.dragon_skill_boss["hero-4"].get())
+        self.app._load(config)
+        self.assertTrue(self.app.dragon_skill_boss["hero-4"].get())
+
     def test_old_single_boss_selection_loads_as_checkbox_and_can_be_cleared(self):
         self.app._load(RunConfig(boss_skill="hero-8"))
         self.assertTrue(self.app.skill_boss["hero-8"].get())

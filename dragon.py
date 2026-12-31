@@ -52,6 +52,7 @@ DETAIL_CLOSE = (1006, 91)
 SLOTS = tuple((x, y) for y in (138, 226, 314, 400, 487, 574) for x in (847, 933, 1020, 1107, 1194))
 GEAR_COUNT = (938, 668, 1042, 694)
 RUNE_COUNT = (1088, 668, 1196, 694)
+BOSS_BAR = (618, 46, 1268, 64)
 RETRY_SECONDS = 4.0
 
 
@@ -112,6 +113,12 @@ class DragonVision:
         if score[y, x] < threshold:
             return None
         return int(x) + x0 - TEMPLATE_BOXES[name][0], int(y) + y0 - TEMPLATE_BOXES[name][1]
+
+    @staticmethod
+    def boss_dead(rgb):
+        """True when the boss bar has no red left; the game returns home moments later."""
+        red, _, blue = _crop(rgb, BOSS_BAR).transpose(2, 0, 1)
+        return np.count_nonzero((red > 150) & (red - blue > 90)) < 3
 
     def panel(self, rgb):
         """Return (screen name, info) for a dungeon or inventory panel, or None."""

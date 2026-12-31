@@ -719,6 +719,9 @@ class Vision:
                             (self.track_boss or not wave_visible) and self.matches_boss(rgb))
             if not (wave_visible or boss_visible or self.dragon is not None):
                 return Screen("unknown")
+            if self.dragon is not None and boss_visible and self.dragon.boss_dead(rgb):
+                # A late cast would land on the home screen and open a Hero or tower panel.
+                return Screen("battle")
             archers = [index for index, (_, x, bar_y, _) in enumerate(ARCHER_SKILLS)
                        if _skill_bar_full(rgb, x, bar_y)]
             heroes = [index + len(ARCHER_SKILLS) for index in detect_hero_skills(rgb)]

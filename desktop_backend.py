@@ -46,6 +46,7 @@ class RunConfig:
     boss_altar_skill: bool = False
     dragon: str = "legendary"
     dungeon: str = "beginner"
+    dragon_boss_skills: str = ""
     dragon_disabled_skills: str = ""
     dragon_altar_skill: bool = False
     salvage_every: str = "10"
@@ -102,7 +103,8 @@ class RunConfig:
         if self.boss_skill and not dragon:
             args.extend(["--boss-skill", self.boss_skill])
         # Dragon and dungeon runs share their own skill page; the wave/Boss choices stay untouched.
-        for name, value, label in (("boss_skills", "" if dragon else self.boss_skills, "Skill chỉ dùng khi Boss"),
+        for name, value, label in (("boss_skills", self.dragon_boss_skills if dragon
+                                    else self.boss_skills, "Skill chỉ dùng khi Boss"),
                                    ("disabled_skills", self.dragon_disabled_skills if dragon
                                     else self.disabled_skills, "Skill không dùng")):
             selected = skill_slots(value)
@@ -156,7 +158,7 @@ class RunConfig:
                               ("boss_skill", ("", *BOSS_SKILL_SLOTS))):
             if values.get(name, defaults[name]) not in choices:
                 values.pop(name, None)
-        for name in ("boss_skills", "disabled_skills", "dragon_disabled_skills"):
+        for name in ("boss_skills", "disabled_skills", "dragon_boss_skills", "dragon_disabled_skills"):
             values[name] = ",".join(slot for slot in skill_slots(values.get(name, ""))
                                     if slot in CONFIGURABLE_SKILL_SLOTS)
         return cls(**values)

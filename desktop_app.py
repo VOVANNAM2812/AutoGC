@@ -294,18 +294,27 @@ class DesktopApp:
                   "không khôi phục được. 0 lượt = không rã.", style="Muted.TLabel", wraplength=760,
                   justify="left").pack(anchor="w", pady=(0, 8))
         self.dragon_skill_enabled = {slot: tk.BooleanVar(value=True) for slot in SKILL_LABELS}
+        self.dragon_skill_boss = {slot: tk.BooleanVar(value=False) for slot in SKILL_LABELS}
         self.dragon_skill_checks = {}
+        self.dragon_boss_checks = {}
         dragon_grid = ttk.Frame(dragon)
         dragon_grid.pack(fill="x")
         for index, (slot, label) in enumerate(SKILL_LABELS.items()):
             dragon_grid.columnconfigure(index % 4, weight=1, uniform="skill")
-            check = ttk.Checkbutton(dragon_grid, text=f"Dùng {label}", variable=self.dragon_skill_enabled[slot])
-            check.grid(row=index // 4, column=index % 4, sticky="w")
+            card = ttk.Frame(dragon_grid, padding=(5, 0), relief="solid", borderwidth=1)
+            card.grid(row=index // 4, column=index % 4, sticky="ew", padx=(0, 6), pady=(0, 4))
+            check = ttk.Checkbutton(card, text=label, variable=self.dragon_skill_enabled[slot],
+                                    command=self._skill_changed)
+            check.pack(side="left")
+            boss_check = ttk.Checkbutton(card, text="Chỉ Boss", variable=self.dragon_skill_boss[slot])
+            boss_check.pack(side="right")
             self.dragon_skill_checks[slot] = check
+            self.dragon_boss_checks[slot] = boss_check
         self.dragon_altar_check = ttk.Checkbutton(dragon, text="Dùng Altar skill lên rồng / trùm dungeon",
                                                  variable=self.variables["dragon_altar_skill"])
         self.dragon_altar_check.pack(anchor="w", pady=(6, 0))
-        ttk.Label(dragon, text="Altar bấm một lần khi rồng hoặc trùm dungeon xuất hiện; Smith vẫn cần HP dưới 50%.",
+        ttk.Label(dragon, text="Chỉ Boss: giữ skill đến khi trùm dungeon xuất hiện (rồng luôn tính là Boss). Altar bấm một lần "
+                  "khi rồng/trùm xuất hiện. Smith vẫn cần HP dưới 50%.",
                   style="Muted.TLabel").pack(anchor="w", pady=(2, 0))
 
         advanced.columnconfigure(1, weight=1)
@@ -393,6 +402,7 @@ class DesktopApp:
         config.boss_skill = ""
         config.boss_skills = ",".join(slot for slot in SKILL_LABELS if self.skill_boss[slot].get())
         config.disabled_skills = ",".join(slot for slot in SKILL_LABELS if not self.skill_enabled[slot].get())
+        config.dragon_boss_skills = ",".join(slot for slot in SKILL_LABELS if self.dragon_skill_boss[slot].get())
         config.dragon_disabled_skills = ",".join(slot for slot in SKILL_LABELS
                                                  if not self.dragon_skill_enabled[slot].get())
         return config
@@ -414,11 +424,13 @@ class DesktopApp:
         disabled = set(skill_slots(config.disabled_skills))
         self.dragon_choice.set(next(name for name, code in DRAGONS.items() if code == config.dragon))
         self.dungeon_choice.set(next(name for name, code in DUNGEONS.items() if code == config.dungeon))
+        dragon_selected = set(skill_slots(config.dragon_boss_skills))
         dragon_disabled = set(skill_slots(config.dragon_disabled_skills))
         for slot in SKILL_LABELS:
             self.skill_enabled[slot].set(slot not in disabled)
             self.skill_boss[slot].set(slot in selected)
             self.dragon_skill_enabled[slot].set(slot not in dragon_disabled)
+            self.dragon_skill_boss[slot].set(slot in dragon_selected)
         self._skill_changed()
         self._upgrade_changed()
         self._target_changed()
@@ -431,8 +443,10 @@ class DesktopApp:
             widget.configure(state="normal" if value != "none" else "disabled")
 
     def _skill_changed(self):
-        for slot, checkbox in self.skill_boss_checks.items():
-            checkbox.configure(state="normal" if self.skill_enabled[slot].get() else "disabled")
+        for enabled, checks in ((self.skill_enabled, self.skill_boss_checks),
+                                (self.dragon_skill_enabled, self.dragon_boss_checks)):
+            for slot, checkbox in checks.items():
+                checkbox.configure(state="normal" if enabled[slot].get() else "disabled")
 
     def _target_changed(self, event=None):
         value = TARGETS[self.target_choice.get()]

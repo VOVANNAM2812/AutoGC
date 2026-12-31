@@ -55,6 +55,7 @@ class DragonTests(unittest.TestCase):
         names = {key: screen.name for key, screen in self.screens.items()}
         self.assertEqual(names, {
             "home": "home", "list": "dragon_list", "detail": "dragon_detail", "battle": "battle",
+            "battle_won": "battle",
             "loot": "dragon_loot", "bag_all": "bag", "bag_a": "bag", "bag_empty": "bag",
             "bag_dimmed": names["bag_dimmed"], "item": "bag_item", "item_confirm": "bag_item",
             "dungeon_detail": "dragon_detail", "dungeon_wave": "battle", "dungeon_boss": "battle",
@@ -62,6 +63,9 @@ class DragonTests(unittest.TestCase):
         # Its A tab lies under the EQUIP button of the opening item panel.
         self.assertNotEqual(names["bag_dimmed"], "bag")
         self.assertTrue(self.screens["battle"].boss_visible)
+        self.assertEqual((self.screens["battle_won"].ready, self.screens["battle_won"].boss_visible), ((), False))
+        for name in ("battle", "dungeon_wave", "dungeon_boss"):
+            self.assertTrue(self.screens[name].ready, name)
         self.assertFalse(self.screens["dungeon_wave"].boss_visible)
         self.assertTrue(self.screens["dungeon_boss"].boss_visible)
         self.assertFalse(self.screens["bag_all"].dragon.tab_a)
@@ -168,6 +172,12 @@ class DragonTests(unittest.TestCase):
         self.show(player, "dungeon_home")
         self.assertEqual(self.log[-1], "Dungeon round 3 finished")
 
+    def test_boss_only_skills_wait_for_the_dungeon_boss(self):
+        player = self.player(every=0, kind="dungeon", boss_skills={3, 9}, disabled_skills={"smith"})
+        wave, boss = (Screen("battle", ready=(2, 3, 9), boss_visible=visible) for visible in (False, True))
+        self.assertEqual({a.slot for a in self.show(player, wave, 3)}, {2})
+        self.assertEqual({a.slot for a in self.show(player, boss, 3)}, {3, 9})
+
     def test_get_is_found_in_other_popup_layouts(self):
         rgb = np.asarray(load("loot"), dtype=np.int16)
         button = rgb[415:516, 758:932].copy()
@@ -201,7 +211,10 @@ class DragonTests(unittest.TestCase):
         self.assertNotIn("--boss-skills", args)
         self.assertNotIn("hero-1", args)
         self.assertEqual(RunConfig.from_dict({"mode": "dragon", "dragon": "x"}).dragon, "legendary")
-        dungeon = RunConfig(mode="dungeon", dungeon="expert", dragon_disabled_skills="hero-2").arguments()
+        dungeon = RunConfig(mode="dungeon", dungeon="expert", boss_skills="hero-9",
+                            dragon_boss_skills="hero-4,smith", dragon_disabled_skills="hero-2").arguments()
+        self.assertIn("--boss-skills hero-4 smith", " ".join(dungeon))
+        self.assertNotIn("hero-9", dungeon)
         self.assertIn("--dungeon expert", " ".join(dungeon))
         self.assertIn("hero-2", dungeon)
         self.assertNotIn("--salvage-every", dungeon)
