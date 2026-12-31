@@ -670,15 +670,16 @@ class Vision:
             return Screen("victory")
         if any(self.matches(rgb, "defeat", dy) for dy in (0, -1, 1, -2, 2, -3, 3)):
             return Screen("defeat")
-        # The bright HUD rules out every panel, so battle frames skip this search.
-        if self.dragon is not None and not self.matches(rgb, "hud") and (dragon_panel := self.dragon.panel(rgb)):
-            return Screen(dragon_panel[0], dragon=dragon_panel[1])
         if self.hero_vision is not None and (hero_panel := self.hero_vision.panel(rgb)):
             return Screen(**hero_panel)
         panel = self.tower.panel(rgb) if self.tower is not None else None
         if panel is not None and panel[0] == "tower":
             kind, gems, level, cost, bulk_cost = panel
             return Screen(kind, gems=gems, level=level, cost=cost, bulk_cost=bulk_cost)
+        # After the upgrade panels, so nothing on them can pass for a GET button. The bright HUD
+        # rules out every dragon panel, so battle frames skip this search.
+        if self.dragon is not None and not self.matches(rgb, "hud") and (dragon_panel := self.dragon.panel(rgb)):
+            return Screen(dragon_panel[0], dragon=dragon_panel[1])
         # ADB captures and emulator scaling can shift the UI vertically by a
         # few pixels. Require the HUD and battle markers to agree on the same
         # offset rather than relaxing their matching thresholds.
@@ -1085,6 +1086,8 @@ class Player:
             if age < WAVE_HERO_HOME_WAIT:
                 return None
             self.wave_hero_wait_pending = False
+        if self.dragon is not None and name in {"home", "gold"} and self.dragon.leaving_home(time):
+            return None  # Dungeon or bag already requested; an upgrade tap would land on that panel.
         # A handled GET offer still leaves the tower controls available.
         tower_screen = replace(screen, name="home") if upgrading_tower and name == "gold" else screen
         if self.tower is not None and tower_screen.name in {"home", "tower", "castles", "unknown"}:

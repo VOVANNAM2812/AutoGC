@@ -8,6 +8,7 @@ from PIL import Image
 
 from autoplay import ALTAR_SKILL_POINT, Player, Screen, Vision
 from desktop_backend import DRAGON_NAMES, DUNGEON_NAMES, RunConfig
+from tower_upgrade import TowerUpgrade
 from dragon import BAG_POINT, DRAGONS, DUNGEONS, STATUE_POINT, TARGETS, DragonInfo, DragonRun, DragonVision
 
 FIXTURES = Path(__file__).parent / "fixtures" / "dragon"
@@ -171,6 +172,40 @@ class DragonTests(unittest.TestCase):
                 self.assertEqual(self.names(player, "loot"), ["collect dungeon item (GET)"])
         self.show(player, "dungeon_home")
         self.assertEqual(self.log[-1], "Dungeon round 3 finished")
+
+    def test_upgrades_run_at_home_between_rounds(self):
+        steps = {
+            "tower": (("home", "hero", "show castle layers"), ("home", "castle", "open Castle tower"),
+                      ("tower", None, "upgrade Tower 1/1 (1 gem)"), ("tower", None, "close Tower panel"),
+                      ("castles", None, "close Castles menu"), ("home", "castle", "restore hero slots")),
+            "hero": (("home", "hero", "open Hero slot 3"), ("tower", None, "upgrade Hero 1/1 (1 gem)"),
+                     ("tower", None, "close Hero panel"), ("castles", None, "close Heroes list")),
+        }
+        for kind in ("dragon", "dungeon"):
+            for target, expected in steps.items():
+                with self.subTest(kind=kind, target=target):
+                    upgrade = TowerUpgrade(lambda *_: None, target=target, gem_threshold=30, upgrade_count=1)
+                    player = self.player(every=0, kind=kind, tower=upgrade)
+                    gems, level = 60, 5
+                    for _ in range(2):  # the second round shows that a battle rearms the upgrade
+                        self.show(player, "battle")
+                        for name, layout, action in expected:
+                            taps = self.show(player, Screen(name, gems=gems, layout=layout, level=level, cost=1), 0.8)
+                            self.assertEqual([tap.name for tap in taps][:1], [action])
+                            if taps[0].charge:
+                                upgrade.record_tap(taps[0])
+                                gems, level = gems - 1, level + 1
+                        home = Screen("home", gems=gems, layout="hero")
+                        self.assertEqual(self.names(player, home), ["open Dungeon"])
+                        self.assertEqual(self.names(player, "list"), [f"select {kind}"])
+                        self.assertEqual(self.names(player, "detail"), [f"start {kind} Battle"])
+
+    def test_upgrade_does_not_start_after_dungeon_was_requested(self):
+        for target in ("tower", "hero"):
+            player = self.player(tower=TowerUpgrade(lambda *_: None, target=target, gem_threshold=30))
+            player.dragon.home(0)
+            self.time = 0
+            self.assertEqual(self.names(player, Screen("home", gems=60, layout="hero")), [])
 
     def test_boss_only_skills_wait_for_the_dungeon_boss(self):
         player = self.player(every=0, kind="dungeon", boss_skills={3, 9}, disabled_skills={"smith"})

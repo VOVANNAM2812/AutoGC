@@ -272,7 +272,7 @@ class DesktopApp:
                   style="Muted.TLabel", wraplength=760, justify="left").pack(anchor="w", pady=(2, 0))
 
         ttk.Label(dragon, text="Rồng, dungeon và rã đồ", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(dragon, text="Bấm Bắt đầu đánh rồng hoặc Bắt đầu dungeon ở góc dưới bên phải. Skill và Altar dùng chung cho cả hai.",
+        ttk.Label(dragon, text="Bấm Bắt đầu đánh rồng hoặc Bắt đầu dungeon ở góc dưới bên phải. CAPTCHA và Nâng Hero/Tháp theo tab Thiết lập thao tác.",
                   style="Muted.TLabel").pack(anchor="w", pady=(4, 8))
         dragon_row = ttk.Frame(dragon)
         dragon_row.pack(anchor="w", pady=(0, 4))

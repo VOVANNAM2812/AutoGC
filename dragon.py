@@ -225,6 +225,11 @@ class DragonRun:
             self.since_salvage += 1
             self.report(time, f"{self.kind.capitalize()} round {self.rounds} finished")
 
+    def leaving_home(self, time):
+        step, tapped_at = self.last
+        return (step is not None and step[1] in (BAG_POINT, STATUE_POINT)
+                and time - tapped_at < RETRY_SECONDS)
+
     def home(self, time):
         self.selected = False
         if self.finished:

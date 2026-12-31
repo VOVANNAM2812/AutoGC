@@ -12,7 +12,7 @@ from emulator import EmulatorTarget
 
 
 class CaptchaRetryTests(unittest.TestCase):
-    def run_rounds(self, samples, outcome):
+    def run_rounds(self, samples, outcome, mode="wave"):
         clock = SimpleNamespace(now=10.0)
         frame = Image.new("RGB", (1280, 720))
         target = EmulatorTarget(
@@ -20,7 +20,7 @@ class CaptchaRetryTests(unittest.TestCase):
             instance="0", display_name="LDPlayer 0", index=0,
         )
         args = SimpleNamespace(
-            mode="wave", skip=None, tap=True, video=None, seconds=600,
+            mode=mode, dragon="legendary", dungeon="beginner", salvage_every=10, salvage_count=10, skip=None, tap=True, video=None, seconds=600,
             serial=target.serial, humanize=False, ads=True, auto_captcha=True,
             upgrade_hero=None, upgrade_tower=None, upgrade_gems=None, upgrade_levels=None,
         )
@@ -63,6 +63,17 @@ class CaptchaRetryTests(unittest.TestCase):
                 if outcome == autoplay.TOP_FALLBACK:
                     self.assertTrue(any("CAPTCHA attempt 7:" in entry.args[1]
                                         for entry in report.call_args_list))
+
+    def test_dragon_and_dungeon_solve_the_captcha_and_play_on(self):
+        for mode in ("dragon", "dungeon"):
+            with self.subTest(mode=mode):
+                samples = [(0, "battle", False), (1, "captcha", True), (4, "captcha", True)]
+                samples += [(5 + step / 4, "home", False) for step in range(4)]
+                solver, report, attempt_times = self.run_rounds(samples, True, mode)
+                self.assertEqual(attempt_times, [1, 4])
+                messages = [entry.args[1] for entry in report.call_args_list]
+                self.assertIn("Game screen restored: resumed", messages)
+                self.assertIn(f"{mode.capitalize()} round 1 finished", messages)
 
     def test_retry_waits_for_delay_and_start_button(self):
         samples = [
