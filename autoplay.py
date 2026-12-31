@@ -1593,7 +1593,8 @@ def _play(args, target, report, journal, skill_taps, focus_worker, cast_worker, 
         auto_replay_on_loss=getattr(args, "auto_replay_on_loss", False),
         # Dungeons drop runes, which must never be salvaged.
         dragon=DragonRun(report, kind=args.mode, salvage_every=args.salvage_every if args.mode == "dragon" else 0,
-                         salvage_count=args.salvage_count) if dragon else None,
+                         salvage_count=args.salvage_count,
+                         salvage_grades=("a", "s") if args.salvage_purple else ("a",)) if dragon else None,
     )
     vision = Vision(
         True,
@@ -1932,6 +1933,8 @@ def main():
                         help="salvage A-grade equipment after this many dragon rounds, 0 = never (default: 10)")
     parser.add_argument("--salvage-count", type=int, default=10, metavar="ITEMS",
                         help="items to salvage each time (default: 10)")
+    parser.add_argument("--salvage-purple", action="store_true",
+                        help="after the A-grade items, also salvage purple S-grade equipment")
     parser.add_argument("--auto-replay-on-loss", action=argparse.BooleanOptionalAction, default=False,
                         help="switch Wave/Skip to Replay after more than 3 consecutive defeats")
     parser.add_argument("--boss-skill", choices=SKILL_SLOTS, metavar="SLOT",

@@ -1,4 +1,4 @@
-"""Dungeon menu loop: pick a dragon or dungeon, collect any loot, and salvage A-grade gear in batches.
+"""Dungeon menu loop: pick a dragon or dungeon, collect any loot, and salvage A/S-grade gear in batches.
 
 Coordinates are 1280x720 viewport pixels measured from demo_danh_rong_ra_do.mp4 and dungeon.mp4.
 """
@@ -36,9 +36,12 @@ TEMPLATE_BOXES = {
     "loot_get": (810, 478, 876, 508),
     "bag_title": (850, 36, 1080, 74),
     "bag_tab_a": (712, 474, 800, 526),
+    "bag_tab_s": (750, 407, 776, 441),  # on an unselected tab; selecting it moves the letter left
     "chest": (814, 106, 880, 152),
     "item_salvage": (424, 503, 562, 533),
     "item_grade_a": (262, 198, 292, 236),
+    # The videos never open an S item, so this is the S of the bag tab at the item panel's scale.
+    "item_grade_s": (260, 196, 289, 234),
     "item_equip": (708, 478, 808, 508),
     "salvage_crystal": (846, 468, 890, 520),
     **{f"dragon_{name}": box for name, box in TARGETS.items()},
@@ -47,7 +50,7 @@ DRAGON_SCREENS = {"dragon_list", "dragon_detail", "dragon_loot", "bag", "bag_ite
 STATUE_POINT = (626, 250)
 BAG_POINT = (961, 465)
 BAG_CLOSE = (1243, 77)
-TAB_A_POINT = (763, 500)
+TAB_POINTS = {"a": (763, 500), "s": (763, 425)}
 DETAIL_CLOSE = (1006, 91)
 SLOTS = tuple((x, y) for y in (138, 226, 314, 400, 487, 574) for x in (847, 933, 1020, 1107, 1194))
 GEAR_COUNT = (938, 668, 1042, 694)
@@ -69,11 +72,11 @@ def _gray(rgb):
 class DragonInfo:
     point: tuple[int, int] | None = None
     close: tuple[int, int] | None = None
-    tab_a: bool = False
+    tab: str = ""  # selected inventory tab, "a" or "s"
     items: tuple[tuple[int, int], ...] = ()
     gear_count: np.ndarray | None = None
     rune_count: np.ndarray | None = None
-    grade_a: bool = False
+    grade: str = ""
     state: str = ""  # item panel: "ready", "confirm" or "" while neither is visible
 
 
@@ -129,20 +132,14 @@ class DragonVision:
         if shift := self.find(rgb, "item_salvage", dy=60):
             state = ("ready" if self.find(rgb, "item_equip", at=shift) is not None
                      else "confirm" if self.find(rgb, "salvage_crystal", at=shift) is not None else "")
-            grade = self.find(rgb, "item_grade_a", dy=60)
-            if grade is not None:
-                left, top, right, bottom = TEMPLATE_BOXES["item_grade_a"]
-                letter = _crop(rgb, (left + grade[0], top + grade[1], right + grade[0], bottom + grade[1]))
-                red, green, blue = letter.transpose(2, 0, 1)
-                if ((green > 170) & (blue > 170) & (red < 130)).mean() < 0.12:
-                    grade = None
             # The panel grows symmetrically: its top moves opposite to its bottom.
             return "bag_item", DragonInfo(point=(495 + shift[0], 495 + shift[1]),
                                           close=(1027, 166 - shift[1]),
-                                          grade_a=grade is not None, state=state)
+                                          grade=self.grade(rgb), state=state)
         if self.find(rgb, "bag_title") is not None:
-            tab_a = self.find(rgb, "bag_tab_a") is not None
-            return "bag", DragonInfo(close=BAG_CLOSE, tab_a=tab_a, items=self.items(rgb) if tab_a else (),
+            tab = ("a" if self.find(rgb, "bag_tab_a") is not None
+                   else "s" if self.find(rgb, "bag_tab_s", at=(-16, 0)) is not None else "")
+            return "bag", DragonInfo(close=BAG_CLOSE, tab=tab, items=self.items(rgb) if tab else (),
                                      gear_count=_crop(rgb, GEAR_COUNT).min(axis=2) > 130,
                                      rune_count=_crop(rgb, RUNE_COUNT).min(axis=2) > 130)
         if self.find(rgb, "detail_battle") is not None:
@@ -153,6 +150,21 @@ class DragonVision:
             point = None if shift is None else ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
             return "dragon_list", DragonInfo(point=point)
         return None
+
+    def grade(self, rgb):
+        """Return the item panel's grade only when both the letter and its colour agree."""
+        for grade in TAB_POINTS:
+            if (shift := self.find(rgb, f"item_grade_{grade}", dy=60)) is None:
+                continue
+            left, top, right, bottom = TEMPLATE_BOXES[f"item_grade_{grade}"]
+            letter = _crop(rgb, (left + shift[0], top + shift[1], right + shift[0], bottom + shift[1]))
+            red, green, blue = letter.transpose(2, 0, 1)
+            # Cyan A; magenta S, whose red is well above that of the violet U.
+            coloured = ((green > 170) & (blue > 170) & (red < 130) if grade == "a"
+                        else (red > 200) & (blue > 170) & (green < 140))
+            if coloured.mean() >= 0.12:
+                return grade
+        return ""
 
     def items(self, rgb):
         """Occupied slots that are neither a chest nor a counted stack such as crystals."""
@@ -170,11 +182,12 @@ class DragonVision:
 class DragonRun:
     """Choose the next tap for the selected dragon and the periodic salvage batch."""
 
-    def __init__(self, report, *, salvage_every=10, salvage_count=10, kind="dragon"):
+    def __init__(self, report, *, salvage_every=10, salvage_count=10, salvage_grades=("a",), kind="dragon"):
         self.report = report
         self.kind = kind
         self.salvage_every = salvage_every
         self.salvage_count = salvage_count
+        self.salvage_grades = tuple(salvage_grades)
         self.rounds = 0
         self.since_salvage = 0
         self.fighting = False
@@ -188,6 +201,7 @@ class DragonRun:
         self.finished = False
         self.salvaged = 0
         self.failures = 0
+        self.grades = list(self.salvage_grades)
         self.skipped = set()
         self.slot = None
         self.pending = None  # counters read before the confirmed salvage
@@ -270,8 +284,8 @@ class DragonRun:
     def _bag(self, time, info):
         if not self.salvaging or self.finished:
             return self._tap(time, "close inventory", info.close)
-        if not info.tab_a:
-            return self._tap(time, "show A-grade items", TAB_A_POINT)
+        if info.tab != self.grades[0]:
+            return self._show_grade(time)
         if self.pending is not None:
             gear, runes = self.pending
             self.pending = None
@@ -286,18 +300,26 @@ class DragonRun:
         items = [point for point in info.items if point not in self.skipped]
         if self.salvaged >= self.salvage_count:
             self._finish(time, "requested count reached")
-        elif not items:
-            self._finish(time, "no more A-grade equipment")
         elif self.failures >= 3:
             self._finish(time, "salvage was not confirmed by the item counter")
+        elif not items and len(self.grades) > 1 and not self.finished:
+            self.grades.pop(0)
+            self.skipped.clear()
+            self.slot = None
+            return self._show_grade(time)
+        elif not items:
+            self._finish(time, f"no more {'/'.join(self.salvage_grades).upper()}-grade equipment")
         if self.finished:
             return self._tap(time, "close inventory", info.close)
         self.slot = items[0]
         self.counters = info.gear_count, info.rune_count
-        return self._tap(time, "open A-grade item", self.slot)
+        return self._tap(time, f"open {info.tab.upper()}-grade item", self.slot)
+
+    def _show_grade(self, time):
+        return self._tap(time, f"show {self.grades[0].upper()}-grade items", TAB_POINTS[self.grades[0]])
 
     def _item(self, time, info, age):
-        if not self.salvaging or self.finished or self.slot is None or not info.grade_a:
+        if not self.salvaging or self.finished or self.slot is None or info.grade != self.grades[0]:
             if age < 0.8:
                 return None
             if self.slot is not None:

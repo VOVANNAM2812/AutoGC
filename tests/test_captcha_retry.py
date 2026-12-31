@@ -20,7 +20,7 @@ class CaptchaRetryTests(unittest.TestCase):
             instance="0", display_name="LDPlayer 0", index=0,
         )
         args = SimpleNamespace(
-            mode=mode, dragon="legendary", dungeon="beginner", salvage_every=10, salvage_count=10, skip=None, tap=True, video=None, seconds=600,
+            mode=mode, dragon="legendary", dungeon="beginner", salvage_every=10, salvage_count=10, salvage_purple=False, skip=None, tap=True, video=None, seconds=600,
             serial=target.serial, humanize=False, ads=True, auto_captcha=True,
             upgrade_hero=None, upgrade_tower=None, upgrade_gems=None, upgrade_levels=None,
         )

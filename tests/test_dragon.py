@@ -1,5 +1,6 @@
 """Dragon mode against frames from the user's demo video; no emulator access."""
 
+from dataclasses import replace
 from pathlib import Path
 import unittest
 
@@ -69,10 +70,10 @@ class DragonTests(unittest.TestCase):
             self.assertTrue(self.screens[name].ready, name)
         self.assertFalse(self.screens["dungeon_wave"].boss_visible)
         self.assertTrue(self.screens["dungeon_boss"].boss_visible)
-        self.assertFalse(self.screens["bag_all"].dragon.tab_a)
+        self.assertFalse(self.screens["bag_all"].dragon.tab)
         self.assertEqual(self.screens["bag_a"].dragon.items[0], A_SLOT)
         self.assertEqual(self.screens["bag_empty"].dragon.items, ())
-        self.assertEqual((self.screens["item"].dragon.grade_a, self.screens["item"].dragon.state), (True, "ready"))
+        self.assertEqual((self.screens["item"].dragon.grade, self.screens["item"].dragon.state), ("a", "ready"))
         self.assertEqual(self.screens["item_confirm"].dragon.state, "confirm")
 
     def test_every_dragon_is_recognized_only_at_its_own_button(self):
@@ -91,7 +92,7 @@ class DragonTests(unittest.TestCase):
         for channels in ((1, 0, 2), (1, 0, 0), (1, 1, 0)):  # magenta S, red L, yellow E
             changed = rgb.copy()
             changed[198:236, 262:292] = changed[198:236, 262:292][:, :, channels]
-            self.assertFalse(DragonVision("green").panel(changed)[1].grade_a)
+            self.assertFalse(DragonVision("green").panel(changed)[1].grade)
 
     def test_full_cycle_salvages_requested_count_then_fights_again(self):
         player = self.player()
@@ -104,6 +105,57 @@ class DragonTests(unittest.TestCase):
         self.assertEqual(self.names(player, "bag_empty"), ["close inventory"])
         self.assertIn("Salvaged item 1/1", self.log)
         self.fight(player)
+
+    @staticmethod
+    def letter(tab_top, scale=1.13):
+        """A grade letter from an unselected bag tab, enlarged to the item panel's size."""
+        crop = load("bag_all").crop((750, tab_top, 776, tab_top + 34))
+        return crop.resize((round(26 * scale), round(34 * scale)), Image.Resampling.BICUBIC)
+
+    def test_purple_is_the_s_grade_and_never_u(self):
+        vision = DragonVision("green")
+        # The enlarged A of the tab matches the real A item panel, so the same scale is used for S.
+        for top, grade in ((482, "a"), (407, "s"), (182, "")):
+            panel = load("item")
+            panel.paste((70, 60, 52), (258, 194, 294, 240))
+            panel.paste(self.letter(top), (260, 196))
+            self.assertEqual(vision.panel(np.asarray(panel, dtype=np.int16))[1].grade, grade)
+        self.assertIsNotNone(vision.find(np.asarray(self.s_bag(), dtype=np.int16), "bag_tab_s", at=(-16, 0)))
+        info = vision.panel(np.asarray(self.s_bag(), dtype=np.int16))[1]
+        self.assertEqual((info.tab, info.items[0]), ("s", A_SLOT))
+
+    @staticmethod
+    def s_bag():
+        """The A tab view with the selection moved to S."""
+        bag = load("bag_a")
+        selected = bag.crop((700, 462, 803, 537))
+        selected.paste(load("bag_all").crop((750, 407, 776, 441)), (34, 20))
+        bag.paste(load("bag_all").crop((700, 462, 803, 537)), (700, 462))
+        bag.paste(selected, (700, 387))
+        return bag
+
+    def test_purple_items_follow_the_a_items_only_when_chosen(self):
+        a_bag, empty = self.screens["bag_a"].dragon, self.screens["bag_empty"].dragon
+        s_bag = Screen("bag", dragon=replace(a_bag, tab="s"))
+        for purple in (False, True):
+            player = self.player(count=5)
+            player.dragon.salvage_grades = ("a", "s") if purple else ("a",)
+            player.dragon.end_salvage()
+            self.open_item(player)
+            self.show(player, "item")
+            self.show(player, "item_confirm")
+            if not purple:
+                self.assertEqual(self.names(player, "bag_empty"), ["close inventory"])
+                continue
+            self.assertEqual([a.point for a in self.show(player, "bag_empty")], [(763, 425)])
+            self.assertEqual(self.names(player, s_bag), ["open S-grade item"])
+            for state, tap in (("ready", "salvage item"), ("confirm", "confirm salvage")):
+                self.assertEqual(self.names(player, Screen("bag_item", dragon=replace(
+                    self.screens["item"].dragon, grade="s", state=state))), [tap])
+            done = Screen("bag", dragon=replace(empty, tab="s", gear_count=~a_bag.gear_count))
+            self.assertEqual(self.names(player, done), ["close inventory"])
+            self.assertIn("Salvaged item 2/5", self.log)
+            self.fight(player)
 
     def test_interval_and_zero_disable(self):
         player = self.player(every=2)
@@ -120,8 +172,8 @@ class DragonTests(unittest.TestCase):
             self.show(player, screen)
 
     def test_wrong_grade_or_equipped_item_is_closed_and_skipped(self):
-        for info in (DragonInfo((495, 495), (1027, 166), grade_a=False, state="ready"),
-                     DragonInfo((495, 495), (1027, 166), grade_a=True, state="")):
+        for info in (DragonInfo((495, 495), (1027, 166), grade="s", state="ready"),
+                     DragonInfo((495, 495), (1027, 166), grade="a", state="")):
             player = self.player()
             self.open_item(player)
             self.assertEqual(set(self.names(player, Screen("bag_item", dragon=info), 7)), {"close item"})
@@ -133,7 +185,7 @@ class DragonTests(unittest.TestCase):
         self.show(player, "item")
         self.show(player, "item_confirm")
         info = self.screens["bag_a"].dragon
-        changed = Screen("bag", dragon=DragonInfo(close=info.close, tab_a=True, items=info.items,
+        changed = Screen("bag", dragon=DragonInfo(close=info.close, tab="a", items=info.items,
                                                   gear_count=info.gear_count, rune_count=~info.rune_count))
         self.assertEqual(self.names(player, changed), ["close inventory"])
         self.fight(player)
@@ -246,6 +298,8 @@ class DragonTests(unittest.TestCase):
         self.assertNotIn("--boss-skills", args)
         self.assertNotIn("hero-1", args)
         self.assertEqual(RunConfig.from_dict({"mode": "dragon", "dragon": "x"}).dragon, "legendary")
+        self.assertNotIn("--salvage-purple", config.arguments())
+        self.assertIn("--salvage-purple", replace(config, salvage_purple=True).arguments())
         dungeon = RunConfig(mode="dungeon", dungeon="expert", boss_skills="hero-9",
                             dragon_boss_skills="hero-4,smith", dragon_disabled_skills="hero-2").arguments()
         self.assertIn("--boss-skills hero-4 smith", " ".join(dungeon))

@@ -51,6 +51,7 @@ class RunConfig:
     dragon_altar_skill: bool = False
     salvage_every: str = "10"
     salvage_count: str = "10"
+    salvage_purple: bool = False
     upgrade: str = "none"
     hero_slot: str = "3"
     gems: str = "50"
@@ -98,6 +99,8 @@ class RunConfig:
             args.extend(["--dragon", self.dragon,
                          "--salvage-every", str(self._number(self.salvage_every, "Số lượt giữa mỗi lần rã", minimum=0)),
                          "--salvage-count", str(self._number(self.salvage_count, "Số đồ rã mỗi lần", minimum=1))])
+            if self.salvage_purple:
+                args.append("--salvage-purple")
         if self.boss_skill not in ("", *BOSS_SKILL_SLOTS):
             raise ValueError("Skill dành cho Boss phải là archer-1, archer-2 hoặc hero-1 đến hero-9.")
         if self.boss_skill and not dragon:

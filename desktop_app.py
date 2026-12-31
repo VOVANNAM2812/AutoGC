@@ -290,7 +290,10 @@ class DesktopApp:
             ttk.Label(dragon_row, text=label).pack(side="left", padx=(0, 6))
             ttk.Spinbox(dragon_row, from_=minimum, to=200, textvariable=self.variables[name], width=4).pack(
                 side="left", padx=(0, 14))
-        ttk.Label(dragon, text="Rã đồ chỉ khi đánh rồng: trang bị bậc A chưa mặc, kể cả món có từ trước, "
+        self.salvage_purple_check = ttk.Checkbutton(dragon_row, text="Rã cả đồ tím (S)",
+                                                   variable=self.variables["salvage_purple"])
+        self.salvage_purple_check.pack(side="left")
+        ttk.Label(dragon, text="Rã đồ chỉ khi đánh rồng: bậc A (và S nếu tích) chưa mặc, kể cả món cũ, "
                   "không khôi phục được. 0 lượt = không rã.", style="Muted.TLabel", wraplength=760,
                   justify="left").pack(anchor="w", pady=(0, 8))
         self.dragon_skill_enabled = {slot: tk.BooleanVar(value=True) for slot in SKILL_LABELS}
